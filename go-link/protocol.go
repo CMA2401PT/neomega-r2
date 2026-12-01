@@ -52,9 +52,11 @@ type Welcome struct {
 // Want 是浏览器需要的区域与近景方块实体的增减；数据源据此维护需要的集合。
 // BlockEntities.Add 里已经需要的区域再次出现，表示圆心或半径变了，需要重新提供。
 type Want struct {
-	Type    string     `json:"type"`
-	Center  [2]float64 `json:"center"`
-	Regions struct {
+	// 非 nil 启用内容校验；键为 x/z，值为浏览器已有的区域编码 SHA-256。
+	RegionCache map[string]string `json:"regionCache"`
+	Type        string            `json:"type"`
+	Center      [2]float64        `json:"center"`
+	Regions     struct {
 		Add    []RegionPos `json:"add"`
 		Remove []RegionPos `json:"remove"`
 	} `json:"regions"`
@@ -64,9 +66,11 @@ type Want struct {
 	} `json:"blockEntities"`
 }
 
-// RegionData 提交一个区域的方块，压缩数据在消息尾部；尾部为空表示区域没有方块。
+// RegionData 提交一个区域的方块，压缩数据在消息尾部；仅校验命中时省略内容，否则空尾部表示区域没有方块。
 // ClippedSections 是因超出可显示高度而省略的子区块数，用于诊断。
 type RegionData struct {
+	Hash            string `json:"hash,omitempty"`
+	Unchanged       bool   `json:"unchanged,omitempty"`
 	Type            string `json:"type"`
 	X               int    `json:"x"`
 	Z               int    `json:"z"`

@@ -162,6 +162,21 @@ test("实例跨负坐标边界，替换只影响准备好的本体格", () => {
   for (const i of result.relocations)
     assert.equal(relocated[i], result.words[i] + base);
 });
+test("同一份 CPU 缓存在不同显存基址安装时只重定位一次", () => {
+  const uploads = [];
+  class Directory extends RegionDirectory {
+    uploadWords(base, words) { uploads.push({base, offset: words[1]}); }
+    uploadDirectory() {}
+  }
+  const gpu = new Directory({capacityWords: 1024});
+  const region = { key: "0/0", x: 0, z: 0, words: Uint32Array.of(0, 2, 0),
+    relocations: Uint32Array.of(1), headers: new Uint32Array(), stats: {} };
+  gpu.install(region); gpu.install(region);
+  assert.notEqual(uploads[0].base, uploads[1].base);
+  for (const {base, offset} of uploads) assert.equal(offset, base + 2);
+  assert.equal(region.words[1], 2);
+});
+
 test("区域地址反复回收后恢复完整容量", () => {
   const allocator = new WordAllocator(8193);
   for (let n = 0; n < 100; n++) {

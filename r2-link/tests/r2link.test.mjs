@@ -166,3 +166,36 @@ test("近景完整 SNBT 只交给仍在等待同一范围的订阅者", async ()
   ]);
   source.close();
 });
+
+test("候用区域持续接收更新，重连按哈希校验，缺失的确认不会提交成空气", async () => {
+  const source = r2linkSource("ws://test", { WebSocket: FakeSocket, retry: 1 });
+  const welcome = { type: "welcome", protocol: "r2link", version: 4, scene: { name: "test" } };
+  const pos = { x: 2, z: 0 }, key = "2/0", values = [];
+  source.open({ region(x, z, data) {
+    values.push(data && new Uint8Array(data)[0]);
+    if (data) structuredClone(data, { transfer: [data] });
+  } });
+  const first = FakeSocket.all.at(-1);
+  first.open(); first.reply(welcome);
+  source.want(want([pos]));
+  first.reply({ type: "region", ...pos, hash: "a" }, Uint8Array.of(1).buffer);
+  source.want(want([], [pos]));
+  assert.deepEqual(first.sent.at(-1).header.regions.remove, []);
+  first.reply({ type: "region", ...pos, hash: "b" }, Uint8Array.of(2).buffer);
+  assert.deepEqual(values, [1]);
+  source.want(want([pos]));
+  assert.deepEqual(values, [1, 2]);
+  assert.deepEqual(first.sent.at(-1).header.regions.add, []);
+  first.drop();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const second = FakeSocket.all.at(-1);
+  second.open(); second.reply(welcome);
+  assert.equal(second.sent.at(-1).header.regionCache[key], "b");
+  second.reply({ type: "region", ...pos, hash: "b", unchanged: true });
+  assert.deepEqual(values, [1, 2, 2]);
+  second.reply({ type: "region", ...pos, hash: "unavailable", unchanged: true });
+  assert.deepEqual(second.sent.at(-1).header.regionCache, {});
+  assert.deepEqual(second.sent.at(-1).header.regions.add, [pos]);
+  assert.deepEqual(values, [1, 2, 2]);
+  source.close();
+});

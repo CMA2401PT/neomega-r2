@@ -9,6 +9,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./byte-cache": {
+      "types": "./dist/session/byte-cache.d.ts",
+      "import": "./dist/session/byte-cache.js"
+    },
     "./extra-utils/large-view": {
       "types": "./dist/extra-utils/large-view/index.d.ts",
       "import": "./dist/extra-utils/large-view/index.js"

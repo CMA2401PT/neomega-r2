@@ -2,6 +2,7 @@
 // 协议见 neomega-r2link 的 README。
 import type { DataSource, ObjectWant, RegionCoord, WantChange, WorldSink } from "neomega-r2-core";
 
+import { ByteCache } from "neomega-r2-core/byte-cache";
 import type { MinecraftSink } from "neomega-r2-mc";
 
 export const R2LINK_VERSION = 4;
@@ -87,6 +88,27 @@ export function r2linkSource(url: string, options: R2LinkOptions = {}): R2LinkSo
     center = [0, 0],
     resolveWelcome!: (value: R2LinkWelcome) => void,
     rejectWelcome!: (error: Error) => void;
+  // 最近离开窗口的原始地形在同一连接上保持订阅，推送仍会更新缓存。
+  // 断线清除订阅身份；重连必须先由服务端重新确认 SHA-256。
+  const parked = new Map<string, RegionCoord>();
+  const confirmed = new Set<string>();
+  function forgetLive(id: string) {
+    confirmed.delete(id);
+    const region = parked.get(id);
+    if (region) {
+      parked.delete(id);
+      send({ type: "want", center, regions: { add: [], remove: [region] }, blockEntities: { add: [], remove: [] } });
+    }
+  }
+  const blobs = new ByteCache<{ hash: string; data: ArrayBuffer; clipped: number }>(128 * 1024 ** 2, forgetLive);
+  function regionCache(add: RegionCoord[]) {
+    const known: Record<string, string> = {};
+    for (const { x, z } of add) {
+      const id = key(x, z), blob = blobs.get(id);
+      if (blob) known[id] = blob.hash;
+    }
+    return known;
+  }
   const regions = new Map<string, RegionCoord>(),
     objects = new Map<string, ObjectWant>(),
     clipped = new Map<string, number>(),
@@ -108,6 +130,7 @@ export function r2linkSource(url: string, options: R2LinkOptions = {}): R2LinkSo
       type: "want",
       center,
       regions: { add: [...regions.values()].sort((a, b) => distance(a) - distance(b)), remove: [] },
+      regionCache: regionCache([...regions.values()]),
       blockEntities: { add: [...objects.values()], remove: [] },
     });
   };
@@ -145,9 +168,28 @@ export function r2linkSource(url: string, options: R2LinkOptions = {}): R2LinkSo
       } else if (!welcomed) {
         if (type === "error") reason = header.message;
       } else if (type === "region") {
-        if (!regions.has(key(x, z))) return;
-        clipped.set(key(x, z), header.clippedSections || 0);
-        sink?.region(x, z, tail.byteLength ? tail : null);
+        const id = key(x, z), active = regions.has(id);
+        if (!active && !parked.has(id)) return;
+        const omitted = header.clippedSections || 0;
+        if (active) clipped.set(id, omitted);
+        if (header.unchanged) {
+          const blob = blobs.get(id);
+          if (!blob || blob.hash !== header.hash) {
+            forgetLive(id);
+            if (active) send({ type: "want", center, regions: { add: [{ x, z }], remove: [] }, blockEntities: { add: [], remove: [] }, regionCache: {} });
+            return;
+          }
+          blob.clipped = omitted;
+          confirmed.add(id);
+          if (active) sink?.region(x, z, blob.data.byteLength ? blob.data.slice(0) : null);
+        } else {
+          if (header.hash) {
+            confirmed.add(id);
+            // 活动区域的缓冲区会被 sink 转移给准备线程。
+            blobs.set(id, { hash: header.hash, data: active ? tail.slice(0) : tail, clipped: omitted }, tail.byteLength);
+          } else forgetLive(id);
+          if (active) sink?.region(x, z, tail.byteLength ? tail : null);
+        }
       } else if (type === "blockEntities") {
         const want = objects.get(key(x, z));
         if (want && want.radius === header.radius && want.center.every((v, i) => v === header.center[i])) {
@@ -160,7 +202,9 @@ export function r2linkSource(url: string, options: R2LinkOptions = {}): R2LinkSo
           } else sink?.objects(x, z, []);
         }
       } else if (type === "failed") {
-        sink?.error(x, z, Error(header.message));
+        const id = key(x, z);
+        forgetLive(id);
+        if (regions.has(id) || objects.has(id)) sink?.error(x, z, Error(header.message));
       } else if (type === "chunks") {
         const request = chunkRequests.shift();
         if (header.message) request?.reject(Error(header.message));
@@ -176,6 +220,8 @@ export function r2linkSource(url: string, options: R2LinkOptions = {}): R2LinkSo
     current.onclose = (event: CloseEvent) => {
       if (socket !== current) return;
       socket = null;
+      confirmed.clear();
+      parked.clear();
       const message = reason || event.reason || (opened ? "连接已断开" : `无法连接 ${url}`);
       const wasWelcomed = welcomed;
       welcomed = false;
@@ -209,11 +255,29 @@ export function r2linkSource(url: string, options: R2LinkOptions = {}): R2LinkSo
     },
     want(change: WantChange) {
       center = change.center;
-      for (const { x, z } of change.regions.remove) regions.delete(key(x, z)), clipped.delete(key(x, z));
-      for (const value of change.regions.add) regions.set(key(value.x, value.z), value);
+      const add: RegionCoord[] = [], remove: RegionCoord[] = [];
+      for (const pos of change.regions.remove) {
+        const id = key(pos.x, pos.z);
+        regions.delete(id);
+        clipped.delete(id);
+        if (confirmed.has(id)) parked.set(id, pos);
+        else remove.push(pos);
+      }
+      for (const pos of change.regions.add) {
+        const id = key(pos.x, pos.z);
+        regions.set(id, pos);
+        const blob = parked.delete(id) && blobs.get(id);
+        if (blob) {
+          clipped.set(id, blob.clipped);
+          sink?.region(pos.x, pos.z, blob.data.byteLength ? blob.data.slice(0) : null);
+        } else {
+          confirmed.delete(id);
+          add.push(pos);
+        }
+      }
       for (const { x, z } of change.objects.remove) objects.delete(key(x, z));
       for (const value of change.objects.add) objects.set(key(value.x, value.z), value);
-      send({ type: "want", center: change.center, regions: change.regions, blockEntities: change.objects });
+      send({ type: "want", center: change.center, regions: { add, remove }, regionCache: regionCache(add), blockEntities: change.objects });
     },
     chunks() {
       if (!welcomed || socket?.readyState !== 1) return Promise.reject(Error("数据源没有连接"));
@@ -223,6 +287,9 @@ export function r2linkSource(url: string, options: R2LinkOptions = {}): R2LinkSo
       });
     },
     close() {
+      blobs.clear();
+      confirmed.clear();
+      parked.clear();
       if (state !== "closed") setState("closed");
       clearTimeout(timer);
       sink = null;

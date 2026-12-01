@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { ByteCache } from "../src/session/byte-cache.ts";
 import { WorldSession } from "../src/session/session.ts";
 
 // 只替代 Worker 和显存提交，仍通过公开数据源接口驱动真实会话的失败、邻区更新和重试。
@@ -119,4 +120,65 @@ test("离屏等待推进发布，区分近景、失败、切换、取消和关�
   const closed = session.waitUntilReady();
   session.dispose();
   await assert.rejects(closed, /已关闭/);
+});
+
+test("回访复用静态区域，邻区更新、近景对象和换材质时重建", async t => {
+  const previous = globalThis.Worker, builds = [];
+  globalThis.Worker = class {
+    postMessage(m) {
+      const reply = data => setImmediate(() => this.onmessage({ data }));
+      if (m.type === "put") reply({ type: "stored", key: m.key, request: m.request, digest: String(new Uint8Array(m.buffer)[0]) });
+      if (m.type === "prepare") {
+        const key = m.x + "/" + m.z;
+        builds.push(key);
+        reply({ type: "prepared", request: m.request, result: { key,
+          words: new Uint32Array(1), headers: new Uint32Array(), relocations: new Uint32Array(),
+          stats: { sections: 0, unknown: 0, prepareMS: 1 } } });
+      }
+      if (m.type === "textures") reply({ type: "textures", results: [] });
+    }
+    terminate() {}
+  };
+  t.after(() => { globalThis.Worker = previous; });
+  let sink, neighborVersion = 1, objects = [];
+  const world = new WorldSession({
+    catalog: { models: [] }, setTextures() {},
+    createWorld: () => ({ regions: new Map(), allocator: {used:0}, setWindow() {},
+      remove(key) { this.regions.delete(key); }, install(r) { this.regions.set(r.key, r); } }),
+    objects: { objects: new Map(), references: () => objects, removeRegion() {}, clear() {} },
+  }, { open(s) { sink = s; }, close() {},
+    want(change) { for (const { x, z } of change.regions.add)
+      sink.region(x, z, Uint8Array.of(x === 1 && z === 0 ? neighborVersion : 1).buffer); }
+  }, { registry: {} });
+  t.after(() => world.dispose());
+  const visit = async x => {
+    world.focus([x, 64, 0], { farRadius: 8, nearRadius: 1 });
+    await world.waitUntilReady({objects:false});
+  };
+  const times = () => builds.filter(key => key === "0/0").length;
+  await visit(0);
+  assert.equal(times(), 1);
+  await visit(2048); await visit(0);
+  assert.equal(times(), 1, "已验证区域和邻区内容相同");
+  await visit(2048); neighborVersion++;
+  await visit(0); assert.equal(times(), 2, "可能伸入目标的邻区内容已变");
+  await visit(2048);
+  objects = [{ bounds:[[0,0,0],[1,1,1]], owner:[0,0,0], replace:false, ids:[1] }];
+  await visit(0); assert.equal(times(), 3, "有近景引用时绕过静态缓存");
+  await visit(2048); objects = [];
+  await world.setTextures({catalog:{models:[]}});
+  await visit(0); assert.equal(times(), 4, "旧材质下的非活动缓存也要失效");
+});
+
+test("按字节预算淘汰冷区，更新和超大区域都能释放旧条目", () => {
+  const evicted = [], cache = new ByteCache(2048, key => evicted.push(key));
+  cache.set("a", 1, 512); cache.set("b", 2, 512);
+  assert.equal(cache.get("a"), 1);
+  cache.set("c", 3, 512);
+  assert.deepEqual(evicted, ["b"]);
+  cache.set("a", 4, 2048);
+  assert.equal(cache.get("a"), undefined);
+  assert.deepEqual(evicted, ["b", "a"]);
+  assert.equal(cache.get("c"), 3);
+  cache.clear(); assert.equal(cache.get("c"), undefined);
 });

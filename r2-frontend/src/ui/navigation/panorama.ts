@@ -21,8 +21,8 @@ function duration(seconds: number) {
 }
 
 function showEstimate(tiles: number, renderPixels: number, samples: number, outputPixels: number) {
-  // 同一次光影导出的整数基准。地形以分块数近似，无法预知用户设备和各窗口的缓存命中。
-  const load = Math.max(1, 19 * tiles / 108);
+  // 同一 108 块光影视角的实测基准。地形以分块数近似，无法预知用户设备和各窗口的缓存命中。
+  const load = Math.max(1, 6 * tiles / 108);
   const draw = 61 * (renderPixels / 25_000_000) * (samples / 16);
   const png = 2 * outputPixels / 25_000_000;
   const total = load + draw + png;

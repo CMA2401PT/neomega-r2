@@ -66,7 +66,8 @@ export abstract class RegionDirectory {
     const key = region.key,
       old = this.regions.get(key),
       block = this.allocator.allocate(region.words.length),
-      words = region.words;
+      // 每次安装的基址可能不同，保留 CPU 缓存中的相对地址。
+      words = region.relocations.length ? region.words.slice() : region.words;
     for (const index of region.relocations) words[index] += block.start;
     this.uploadWords(block.start, words);
     this.writeRegion(region, block.start);

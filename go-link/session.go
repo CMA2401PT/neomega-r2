@@ -2,6 +2,8 @@ package r2link
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
@@ -45,9 +47,11 @@ type Session struct {
 	options Options
 
 	mu            sync.Mutex
+	regionWrite   sync.Mutex
 	wake          *sync.Cond
 	closed        bool
 	center        [2]float64
+	knownHashes   map[RegionPos]string
 	regions       map[RegionPos]bool
 	pending       map[RegionPos]bool
 	active        map[RegionPos]*job
@@ -70,7 +74,7 @@ func NewSession(conn *Conn, source Source, options Options) *Session {
 	}
 	s := &Session{
 		conn: conn, source: source, options: options,
-		regions: map[RegionPos]bool{}, pending: map[RegionPos]bool{}, active: map[RegionPos]*job{},
+		knownHashes: map[RegionPos]string{}, regions: map[RegionPos]bool{}, pending: map[RegionPos]bool{}, active: map[RegionPos]*job{},
 		entityWants: map[RegionPos]BlockEntityWant{}, entityPending: map[RegionPos]bool{},
 	}
 	s.wake = sync.NewCond(&s.mu)
@@ -156,6 +160,7 @@ func (s *Session) apply(want Want) {
 	s.center = want.Center
 	for _, key := range want.Regions.Remove {
 		delete(s.regions, key)
+		delete(s.knownHashes, key)
 		delete(s.pending, key)
 		if job := s.active[key]; job != nil {
 			job.cancel()
@@ -163,6 +168,11 @@ func (s *Session) apply(want Want) {
 		}
 	}
 	for _, key := range want.Regions.Add {
+		if want.RegionCache != nil {
+			s.knownHashes[key] = want.RegionCache[fmt.Sprintf("%d/%d", key.X, key.Z)]
+		} else {
+			delete(s.knownHashes, key)
+		}
 		s.regions[key] = true
 		s.pending[key] = true
 	}
@@ -276,10 +286,36 @@ func (s *Session) regionWorker(ctx context.Context) {
 		jobCtx, cancel := context.WithCancel(ctx)
 		current := &job{cancel: cancel}
 		s.active[key] = current
+		known, cacheable := s.knownHashes[key]
+		if cacheable {
+			s.knownHashes[key] = ""
+		}
 		s.mu.Unlock()
 
 		region, err := s.source.Region(jobCtx, key.X, key.Z)
 
+		var header any
+		var tail []byte
+		if err != nil {
+			header = Failed{Type: "failed", X: key.X, Z: key.Z, Message: err.Error()}
+		} else {
+			reply := RegionData{Type: "region", X: key.X, Z: key.Z, ClippedSections: region.Clipped}
+			if len(region.Sections) > 0 {
+				tail = EncodeRegion(region.Sections)
+			}
+			if cacheable {
+				sum := sha256.Sum256(tail)
+				reply.Hash = hex.EncodeToString(sum[:])
+				if known == reply.Hash {
+					reply.Unchanged = true
+					tail = nil
+				}
+			}
+			header = reply
+		}
+
+		// 编码与哈希可以并行；在确定写入顺序后复核订阅，避免旧回复覆盖新版本。
+		s.regionWrite.Lock()
 		s.mu.Lock()
 		valid := s.active[key] == current && jobCtx.Err() == nil
 		if s.active[key] == current {
@@ -288,17 +324,12 @@ func (s *Session) regionWorker(ctx context.Context) {
 		s.wake.Broadcast()
 		s.mu.Unlock()
 		cancel()
+		if valid {
+			err = s.conn.Send(ctx, header, tail)
+		}
+		s.regionWrite.Unlock()
 		if !valid {
 			continue
-		}
-		if err != nil {
-			err = s.conn.Send(ctx, Failed{Type: "failed", X: key.X, Z: key.Z, Message: err.Error()}, nil)
-		} else {
-			var tail []byte
-			if len(region.Sections) > 0 {
-				tail = EncodeRegion(region.Sections)
-			}
-			err = s.conn.Send(ctx, RegionData{Type: "region", X: key.X, Z: key.Z, ClippedSections: region.Clipped}, tail)
 		}
 		if err != nil {
 			s.conn.CloseNow()

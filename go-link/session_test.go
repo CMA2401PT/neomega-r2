@@ -275,3 +275,33 @@ func TestSessionWithoutOptionalSources(t *testing.T) {
 		t.Fatalf("占用表 %+v", chunks)
 	}
 }
+
+func TestRegionCacheRevalidation(t *testing.T) {
+	source := &testSource{reads: map[RegionPos]int{}, blocked: make(chan struct{})}
+	conn, sessions := start(t, source, Options{})
+	send(t, conn, Hello{Type: "hello", Protocol: "r2link", Version: Version})
+	receive(t, conn, nil)
+	session := <-sessions
+	want := Want{Type: "want", RegionCache: map[string]string{}}
+	want.Regions.Add = []RegionPos{{0, 0}}
+	send(t, conn, want)
+	var first RegionData
+	full := receive(t, conn, &first)
+	if len(first.Hash) != 64 || first.Unchanged || len(full.Tail) == 0 {
+		t.Fatalf("完整区域 %+v", first)
+	}
+	want.RegionCache["0/0"] = first.Hash
+	send(t, conn, want)
+	var hit RegionData
+	if frame := receive(t, conn, &hit); !hit.Unchanged || hit.Hash != first.Hash || len(frame.Tail) != 0 {
+		t.Fatalf("校验回复 %+v", hit)
+	}
+	source.mu.Lock()
+	source.version++
+	source.mu.Unlock()
+	session.Update(0, 0)
+	var updated RegionData
+	if frame := receive(t, conn, &updated); updated.Unchanged || updated.Hash == first.Hash || len(frame.Tail) == 0 {
+		t.Fatalf("更新回复 %+v", updated)
+	}
+}

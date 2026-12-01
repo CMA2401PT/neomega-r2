@@ -97,7 +97,11 @@ export async function exportPanorama(session: WorldSession, options: ExportOptio
     for (let y = 0; y < height; y += tileHeight) {
       const h = Math.min(tileHeight, height - y);
       const band = new Uint8Array(stride * h * outputScale);
-      for (let x = 0; x < width; x += tileWidth) {
+      // 行尾直接进入下一行的相邻窗口；仍写到 band 中原本的 x 坐标。
+      const columns = Math.ceil(width / tileWidth);
+      const reverse = (y / tileHeight) % 2 === 1;
+      for (let column = 0; column < columns; column++) {
+        const x = (reverse ? columns - 1 - column : column) * tileWidth;
         signal.throwIfAborted();
         const w = Math.min(tileWidth, width - x);
         // 统一以整图像素为原点。对齐多级泛光纹理的网格，也处理末行、末列的不整块。

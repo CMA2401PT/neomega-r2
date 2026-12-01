@@ -1,3 +1,4 @@
+import { ByteCache } from "./byte-cache.ts";
 import { regionKey } from "../scene/prepare.ts";
 import type { ObjectRegistry } from "../objects/registry.ts";
 import type { TextureSet } from "../render/textures.ts";
@@ -103,6 +104,8 @@ interface Entry extends RegionCoord {
   state: "waiting" | "storing" | "stored" | "failed";
   /** 最近一次提交给准备线程的编号，用来丢弃过期的回复。 */
   request: number;
+  digest?: string;
+  publishedKey?: string;
   /** 依赖的来源（自己或邻区）变化时加一；准备结果带着版本，过期的不发布。 */
   version: number;
   prepared: number;
@@ -136,14 +139,16 @@ export class WorldSession {
   /** 模型最远伸出所在区域的距离，单位区域；窗口外要多保留这么多圈来源区域。 */
   private readonly fragmentRadius: number;
   private entries = new Map<string, Entry>();
-  private ready: Array<{ entry: Entry; version: number; result: PreparedR2Region }> = [];
-  private preparing: { request: number; entry: Entry; version: number } | null = null;
+  private ready: Array<{ entry: Entry; version: number; result: PreparedR2Region; cacheKey?: string }> = [];
+  private preparing: { request: number; entry: Entry; version: number; cacheKey?: string } | null = null;
+  private preparedCache = new ByteCache<PreparedR2Region>(256 * 1024 ** 2);
   private serial = 0;
   private bytes = 0;
   private uploadMS = 0;
   private prepareMS = 0;
   private disposed = false;
   private readonly readiness = new EventTarget();
+  private windowWaiters = 0;
   private workerFailure?: string;
   private focusVersion = 0;
   private signature = "";
@@ -415,19 +420,49 @@ export class WorldSession {
         entry.state === "stored" &&
         entry.failed === null &&
         entry.prepared < entry.version &&
-        (!best || this.priority(entry) < this.priority(best))
+        (!best || this.priority(entry) < this.priority(best)) &&
+        (!this.windowWaiters || this.sourcesStored(entry))
       )
         best = entry;
     if (!best) return;
     const request = ++this.serial;
-    this.preparing = { request, entry: best, version: best.version };
     const { x, z } = best;
     // 网格顶点会随消息复制，只发送与目标区域有关的对象。
     const objects = this.objects.references().filter(({ bounds: [low, high], owner, replace }) =>
       (low[0] < (x + 1) * 128 && high[0] > x * 128 && low[2] < (z + 1) * 128 && high[2] > z * 128) ||
       (replace && Math.floor(owner[0] / 128) === x && Math.floor(owner[2] / 128) === z)
     );
+    // 近景对象含当前会话的可变 GPU 句柄，只复用没有对象引用的静态地形。
+    const cacheKey = !objects.length ? this.preparationKey(best) : undefined;
+    const cached = cacheKey && this.preparedCache.get(cacheKey);
+    if (cached) {
+      best.prepared = best.version;
+      this.ready.push({ entry: best, version: best.version, result: cached, cacheKey });
+      return;
+    }
+    this.preparing = { request, entry: best, version: best.version, cacheKey };
     this.post({ type: "prepare", request, x, z, objects });
+  }
+
+  /** 离屏调用要等完整窗口，提前准备缺邻区的临时版本只会引起重复构建。 */
+  private sourcesStored(entry: Entry): boolean {
+    for (let dz = -this.fragmentRadius; dz <= this.fragmentRadius; dz++)
+      for (let dx = -this.fragmentRadius; dx <= this.fragmentRadius; dx++)
+        if (this.entries.get(regionKey(entry.x + dx, entry.z + dz))?.state !== "stored") return false;
+    return true;
+  }
+
+  private preparationKey(entry: Entry): string | undefined {
+    if (!entry.digest) return;
+    const parts = [entry.key, entry.digest];
+    for (let dz = -this.fragmentRadius; dz <= this.fragmentRadius; dz++)
+      for (let dx = -this.fragmentRadius; dx <= this.fragmentRadius; dx++) {
+        if (!dx && !dz) continue;
+        const neighbor = this.entries.get(regionKey(entry.x + dx, entry.z + dz));
+        if (neighbor?.state !== "stored" || !neighbor.digest) return;
+        parts.push(neighbor.digest);
+      }
+    return parts.join("|");
   }
 
   private message(data: WorkerResponse): void {
@@ -436,6 +471,7 @@ export class WorldSession {
       const entry = this.entries.get(data.key);
       if (entry && entry.request === data.request) {
         entry.state = "stored";
+        entry.digest = data.digest;
         this.dirtyNeighbors(entry.x, entry.z);
       }
     } else if (data.type === "textures") {
@@ -462,8 +498,13 @@ export class WorldSession {
       const entry = this.entries.get(pending.entry.key);
       if (entry === pending.entry && entry.version === pending.version && entry.visible) {
         entry.prepared = pending.version;
-        this.ready.push({ entry, version: pending.version, result: data.result });
+        this.ready.push({ entry, version: pending.version, result: data.result, cacheKey: pending.cacheKey });
         this.prepareMS += data.result.stats.prepareMS;
+        if (pending.cacheKey) {
+          const { words, headers, relocations } = data.result;
+          this.preparedCache.set(pending.cacheKey, data.result,
+            words.byteLength + headers.byteLength + relocations.byteLength + pending.cacheKey.length * 2);
+        }
       }
     } else if (data.type === "error") {
       if (this.textureChange) {
@@ -489,7 +530,9 @@ export class WorldSession {
     if (next && this.entries.get(next.entry.key) === next.entry && next.entry.version === next.version) {
       try {
         const start = performance.now();
-        this.gpu.install(next.result);
+        if (!next.cacheKey || next.entry.publishedKey !== next.cacheKey || !this.gpu.regions.has(next.entry.key))
+          this.gpu.install(next.result);
+        next.entry.publishedKey = next.cacheKey;
         this.uploadMS += performance.now() - start;
         next.entry.published = next.version;
       } catch (error) {
@@ -506,6 +549,16 @@ export class WorldSession {
   /** 等待最近一次 focus 指定的窗口可绘制。离屏调用也会推进 GPU 发布。
    * 默认等近景对象；只画静态方块时可传 objects: false。取消、窗口切换或加载失败会拒绝 Promise。 */
   async waitUntilReady({ objects = true, signal }: { objects?: boolean; signal?: AbortSignal } = {}): Promise<void> {
+    this.windowWaiters++;
+    try {
+      await this.waitForWindow(objects, signal);
+    } finally {
+      this.windowWaiters--;
+      this.pump();
+    }
+  }
+
+  private async waitForWindow(objects: boolean, signal?: AbortSignal): Promise<void> {
     const version = this.focusVersion;
     for (;;) {
       signal?.throwIfAborted();
@@ -521,6 +574,7 @@ export class WorldSession {
           if (entry.near && entry.objectFailure) throw Error(entry.objectFailure);
       }
       if (!this.textureChange && !stats.pending && (!objects || !stats.nearPending)) return;
+      if (this.ready.length) continue; // 缓存命中可以同步准备出下一个区域。
       // 挂起到下一次状态变化；没有交互帧或等待慢速数据源时也不轮询。
       await new Promise<void>(resolve => {
         const wake = () => {
@@ -549,8 +603,12 @@ export class WorldSession {
     });
     const change: TextureChange = { set, versions: new Map(), promise, resolve, reject };
     this.textureChange = change;
+    this.preparedCache.clear();
     this.ready = [];
-    for (const entry of this.entries.values()) this.dirty(entry);
+    for (const entry of this.entries.values()) {
+      this.dirty(entry);
+      entry.publishedKey = undefined;
+    }
     const regions = [...this.gpu.regions.keys()].flatMap((key) => {
       const entry = this.entries.get(key);
       if (!entry) return [];
@@ -600,6 +658,7 @@ export class WorldSession {
     this.disposed = true;
     this.notifyReadiness();
     this.textureChange?.reject(Error("会话已经关闭"));
+    this.preparedCache.clear();
     this.source.close();
     this.worker.terminate();
     this.objects.clear();

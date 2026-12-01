@@ -24,7 +24,7 @@ export type WorkerRequest =
 export type WorkerResponse =
   | { type: "initialized" }
   | { type: "textures"; results: PreparedR2Region[] }
-  | { type: "stored"; key: string; request: number }
+  | { type: "stored"; key: string; request: number; digest?: string }
   | { type: "prepared"; request: number; result: PreparedR2Region }
   | { type: "error"; request?: number; key?: string; error: string };
 
@@ -69,8 +69,11 @@ scope.onmessage = async ({ data }) => {
       return;
     }
     if (data.type === "put") {
-      regions.set(data.key, decodeRegion(data.buffer, states));
-      scope.postMessage({ type: "stored", key: data.key, request: data.request });
+      const source = decodeRegion(data.buffer, states);
+      regions.set(data.key, source);
+      const hash = await globalThis.crypto?.subtle?.digest("SHA-256", data.buffer);
+      const digest = hash && Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+      scope.postMessage({ type: "stored", key: data.key, request: data.request, digest });
       return;
     }
     if (data.type === "drop") {
