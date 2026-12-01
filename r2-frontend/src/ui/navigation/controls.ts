@@ -16,7 +16,7 @@ const KEY_MOVES: Record<string, Move> = {
 /** 水平移动只用 yaw，升降独立沿 Y 轴；滚轮沿完整视线步进。 */
 export class FlightControls {
   enabled = true;
-  readonly camera: Camera;
+  camera: Camera;
   readonly canvas: HTMLCanvasElement;
   private held = new Map<string, Move>();
   private drag: { id: number; x: number; y: number; movement: number } | null = null;
@@ -54,6 +54,7 @@ export class FlightControls {
       const drag = this.drag;
       if (!drag || drag.id !== event.pointerId || this.paused) return;
       drag.movement += Math.hypot(event.clientX-drag.x,event.clientY-drag.y);
+      const camera = this.camera;
       camera.yaw += (event.clientX - drag.x) * 0.004;
       camera.pitch = Math.max(
         -Math.PI / 2 + 0.01,
@@ -78,6 +79,7 @@ export class FlightControls {
         event.preventDefault();
         if (this.paused) return;
         const step = -Math.sign(event.deltaY) * (event.shiftKey ? 32 : 8);
+        const camera = this.camera;
         const forward = [
           Math.sin(camera.yaw) * Math.cos(camera.pitch),
           Math.sin(camera.pitch),
@@ -102,7 +104,9 @@ export class FlightControls {
   /** 清空持续输入，切换地图或窗口失焦后不会继续移动。 */
   cancel() {
     this.held.clear();
+    const id = this.drag?.id;
     this.drag = null;
+    if (id !== undefined && this.canvas.hasPointerCapture(id)) this.canvas.releasePointerCapture(id);
   }
   /** 按当前速度推进水平和垂直位移，抬头低头不改变水平移动高度。 */
   update(dt: number, speed: number) {

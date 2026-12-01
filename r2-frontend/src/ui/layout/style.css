@@ -1041,17 +1041,22 @@ dialog::backdrop {
 /* 地图只是换了一个俯视角度，右上角面板保留，方便切换渲染器、拍摄鸟瞰图；操作提示移到左上角。 */
 body.map-open #hud,
 body.map-open #readouts,
-body.map-open #movepad {
+body:not(.map-open) .map-only {
   display: none;
 }
 #map-help {
   position: fixed;
   z-index: 4;
+  pointer-events: none;
   top: 14px;
   left: 14px;
   max-width: calc(100% - 200px);
   padding: 8px 12px;
   font-size: 11px;
+}
+body:not(.map-open) #map-help {
+  top: auto;
+  bottom: calc(var(--dock-gap) + var(--dock-height) + 12px);
 }
 #map-help p {
   margin: 0;

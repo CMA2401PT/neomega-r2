@@ -1,13 +1,21 @@
 // 全屏地图只提供相机和输入；近处复用主射线渲染器，远处用区块位图显示存档分布。
-import { cameraBasis, cameraRay, type Camera, type Renderer, type WorldSession } from "neomega-r2-core";
+import { cameraBasis, cameraRay, cameraSpan, type Camera, type Renderer, type WorldSession } from "neomega-r2-core";
 import type { OverlayItem, OverlayMarker, SceneOverlay } from "../../layers/overlay-types.ts";
 import { closePopovers, element } from "../layout/dom.ts";
 
 /** 把地图像素投影到水平参考面，拖动与光标缩放因此保持同一世界锚点。 */
 function mapPoint(camera: Camera, { width, height, x, y, plane }: {width:number; height:number; x:number; y:number; plane:number}) {
   const ray = cameraRay(camera, { width, height, x: x - 0.5, y: y - 0.5 });
+  // 主相机可以平视。接近平行时沿像平面拖动，避免与水平面的交点趋向无穷远。
+  if (Math.abs(ray.direction[1]) < 0.1) return ray.origin;
   const t = (plane - ray.origin[1]) / ray.direction[1];
   return ray.origin.map((v, i) => v + ray.direction[i] * t);
+}
+
+/** 沿镜头方向在眼睛与观察中心之间换算位置。 */
+function alongView(camera: Camera, distance: number, origin = camera.position) {
+  const { forward } = cameraBasis(camera);
+  return origin.map((v, i) => v + forward[i] * distance);
 }
 
 type Points = Map<number, number[]>;
@@ -32,10 +40,26 @@ export class FullscreenMap {
   private readonly context: CanvasRenderingContext2D;
   open = false;
   isOverview = false;
-  center = [0, 80, 0];
-  private yaw = 0;
-  private pitch = -70 * Math.PI / 180;
-  private span = 320;
+  private readonly mapPose: Camera = { position: [0, 80, 0], yaw: 0, pitch: -70 * Math.PI / 180, ortho: 320 };
+  private mainSpan = 32;
+  private mapSpan = 320;
+  /** 地图单独导航；正交地图的 position 是参考面中心，透视地图的 position 是飞行相机位置。 */
+  get pose(): Camera { return this.open ? this.mapPose : this.mainCamera; }
+  // 主相机对宿主始终暴露眼睛位置。正交手势在镜头前的观察中心上平移、旋转。
+  get center() {
+    if (this.open || !this.orthographic) return this.pose.position;
+    return alongView(this.pose, this.viewDistance(this.span));
+  }
+  private set center(point: number[]) {
+    this.pose.position = this.open ? point : alongView(this.pose, -this.viewDistance(this.span), point);
+  }
+  private viewDistance(span: number) {
+    const frustum = cameraSpan({ ...this.pose, ortho: undefined });
+    return Math.min(span / frustum, this.farRadius * 16);
+  }
+  get orthographic() { return this.pose.ortho !== undefined; }
+  /** 手势、缩放条和占用图只在正交模式下读取跨度。 */
+  private get span() { return this.pose.ortho!; }
   private farRadius = 32;
   tiles: MapTile[] = [];
   private occupancy: (MapTile & {key: string}) | null = null;
@@ -49,7 +73,9 @@ export class FullscreenMap {
   private arrow?: OverlayMarker;
   private faceMarks: OverlayItem[] = [];
   private events = new AbortController();
-  constructor({ camera, renderer, jump, overlay }: {camera: Camera; renderer: Renderer; jump(position: number[]): void; overlay: SceneOverlay}) {
+  private readonly navigationChanged: () => void;
+  constructor({ camera, renderer, jump, overlay, onMainTap, navigationChanged }: {camera: Camera; renderer: Renderer; jump(position: number[]): void; overlay: SceneOverlay; onMainTap(event: PointerEvent): void; navigationChanged(): void}) {
+    this.navigationChanged = navigationChanged;
     this.overlay = overlay;
     this.mainCamera = camera;
     this.renderer = renderer;
@@ -76,7 +102,7 @@ export class FullscreenMap {
     }, { signal: this.events.signal });
     this.canvas.oncontextmenu = (event) => event.preventDefault();
     this.canvas.onpointerdown = (event) => {
-      if (event.button !== 0 && event.button !== 2) return;
+      if (!this.orthographic || (event.button !== 0 && event.button !== 2)) return;
       event.preventDefault();
       this.canvas.focus();
       this.canvas.setPointerCapture(event.pointerId);
@@ -119,7 +145,10 @@ export class FullscreenMap {
           button: gesture.button,
           moved: true,
         });
-      if (tapped) this.choose({ x: event.clientX, y: event.clientY });
+      if (tapped) {
+        if (this.open) this.choose({ x: event.clientX, y: event.clientY });
+        else onMainTap(event);
+      }
     };
     this.canvas.onpointerup = release;
     this.canvas.onpointercancel = release;
@@ -127,6 +156,7 @@ export class FullscreenMap {
     this.canvas.addEventListener(
       "wheel",
       (event) => {
+        if (!this.orthographic) return;
         event.preventDefault();
         this.zoom({
           span:
@@ -136,18 +166,19 @@ export class FullscreenMap {
           y: event.clientY,
         });
       },
-      { passive: false },
+      { passive: false, signal: this.events.signal },
     );
   }
   /** 手指数变化时从当前相机重新开始，双指松开后不会跳回旧的拖动起点。 */
   beginGesture({ points, button, moved }: {points: Points; button: number; moved: boolean}) {
+    const camera = this.camera;
     this.gesture = {
       button,
       moved,
-      camera: this.camera,
+      camera: { ...camera, position: [...camera.position] },
       center: [...this.center],
-      yaw: this.yaw,
-      pitch: this.pitch,
+      yaw: this.pose.yaw,
+      pitch: this.pose.pitch,
       span: this.span,
       start: new Map(points),
       now: new Map(points),
@@ -158,23 +189,24 @@ export class FullscreenMap {
     const ids = [...gesture.start.keys()],
       start = gesture.start,
       now = gesture.now;
-    if (ids.length === 1 && gesture.button === 2) {
+    if ((ids.length === 1 && gesture.button === 2) || ids.length >= 3) {
       const [x0, y0] = start.get(ids[0])!,
         [x, y] = now.get(ids[0])!;
-      this.yaw = gesture.yaw + ((x - x0) * 0.3 * Math.PI) / 180;
-      this.pitch = Math.max(
-        (-85 * Math.PI) / 180,
+      if (ids.length === 1) this.pose.yaw = gesture.yaw + ((x - x0) * 0.3 * Math.PI) / 180;
+      this.pose.pitch = Math.max(
+        Math.min(gesture.pitch, -85 * Math.PI / 180),
         Math.min(
-          (-40 * Math.PI) / 180,
+          Math.max(gesture.pitch, -40 * Math.PI / 180),
           gesture.pitch - ((y - y0) * 0.25 * Math.PI) / 180,
         ),
       );
+      this.center = gesture.center;
       return;
     }
     let from = start.get(ids[0])!,
       to = now.get(ids[0])!;
-    this.yaw = gesture.yaw;
-    this.span = gesture.span;
+    this.pose.yaw = gesture.yaw;
+    this.pose.ortho = gesture.span;
     if (ids.length > 1) {
       const a0 = from,
         b0 = start.get(ids[1])!,
@@ -182,8 +214,8 @@ export class FullscreenMap {
         b = now.get(ids[1])!;
       const angle = (p: number[], q: number[]) => Math.atan2(q[1] - p[1], q[0] - p[0]);
       // R2 的 yaw 正方向与旧地图相反，手势转角在这里换算。
-      this.yaw = gesture.yaw - (angle(a, b) - angle(a0, b0));
-      this.span = Math.max(
+      this.pose.yaw = gesture.yaw - (angle(a, b) - angle(a0, b0));
+      this.pose.ortho = Math.max(
         8,
         Math.min(
           65536,
@@ -201,13 +233,14 @@ export class FullscreenMap {
       y: from[1],
       plane: gesture.center[1],
     });
-    this.center = [...gesture.center];
+    this.center = gesture.center;
     const moved = this.point({ x: to[0], y: to[1] });
     this.center = gesture.center.map((v, i) => v + anchor[i] - moved[i]);
   }
   /** 高空相机指向中心参考面；所有像素的起点都在与方向垂直的平面上。 */
-  get camera() {
-    const camera = { yaw: this.yaw, pitch: this.pitch, ortho: this.span };
+  get camera(): Camera {
+    if (!this.open || !this.orthographic) return this.pose;
+    const camera = { yaw: this.pose.yaw, pitch: this.pose.pitch, ortho: this.span };
     const { forward } = cameraBasis(camera),
       distance = 8192 + this.span;
     return {
@@ -215,12 +248,39 @@ export class FullscreenMap {
       position: this.center.map((v, i) => v - forward[i] * distance),
     };
   }
+  toggleProjection() {
+    const pose = this.pose;
+    if (!this.open) {
+      if (pose.ortho === undefined) pose.ortho = this.mainSpan;
+      else { this.mainSpan = pose.ortho; delete pose.ortho; }
+    } else {
+      // 按屏幕跨度换算视距；超远概览切到透视时，把眼睛放在地形加载范围内。
+      if (pose.ortho !== undefined) {
+        this.mapSpan = pose.ortho;
+        delete pose.ortho;
+        pose.position = alongView(pose, -this.viewDistance(this.mapSpan));
+      } else {
+        pose.position = alongView(pose, this.viewDistance(this.mapSpan));
+        pose.pitch = Math.max(-85 * Math.PI / 180, Math.min(-40 * Math.PI / 180, pose.pitch));
+        pose.ortho = this.mapSpan;
+      }
+      this.pending = null;
+      this.pickRequest++;
+    }
+    this.navigationChanged();
+  }
+  resetInput() {
+    const gesture = this.gesture;
+    this.gesture = null;
+    for (const id of gesture?.now.keys() ?? [])
+      if (this.canvas.hasPointerCapture(id)) this.canvas.releasePointerCapture(id);
+  }
   /** 画面在水平参考面上的长边超过远景直径（farRadius × 2 区块）的 √2 倍时，改为区块占用图。
    * 阈值随远景半径变化，不是常数。 */
   overview(farRadius: number) {
     return Boolean(this.readChunks) && (
       this.span *
-        Math.max(innerWidth / innerHeight, 1 / Math.abs(Math.sin(this.pitch))) >
+        Math.max(innerWidth / innerHeight, 1 / Math.abs(Math.sin(this.pose.pitch))) >
       farRadius * 32 * Math.SQRT2
     );
   }
@@ -261,11 +321,11 @@ export class FullscreenMap {
   show() {
     closePopovers();
     this.open = true;
-    this.gesture = null;
-    this.center = [...this.mainCamera.position];
-    this.yaw = 0;
-    this.pitch = (-70 * Math.PI) / 180;
-    this.span = Math.min(320, this.farRadius * 16 / Math.max(1, innerWidth / innerHeight));
+    this.mapPose.fov = this.mainCamera.fov;
+    this.pose.position = [...this.mainCamera.position];
+    this.pose.yaw = 0;
+    this.pose.pitch = (-70 * Math.PI) / 180;
+    this.pose.ortho = Math.min(320, this.farRadius * 16 / Math.max(1, innerWidth / innerHeight));
     this.selection = this.pending = null;
     this.arrow?.remove();
     this.arrow = this.overlay.marker(this.mainCamera.position, {
@@ -275,12 +335,12 @@ export class FullscreenMap {
     element<HTMLButtonElement>("map-jump").disabled = true;
     document.body.classList.add("map-open");
     element("map-open").setAttribute("aria-pressed", "true");
-    for (const id of ["map-overlay", "map-hud", "map-help"])
-      element(id).hidden = false;
-    this.canvas.focus();
+    element("map-hud").hidden = false;
+    this.navigationChanged();
   }
   /** 收起时保留主相机原来的位置与方向。 */
   hide() {
+    if (!this.open) return;
     this.pickRequest++;
     this.arrow?.remove();
     this.arrow = undefined;
@@ -288,12 +348,12 @@ export class FullscreenMap {
     this.faceMarks = [];
     this.open = false;
     this.isOverview = false;
-    this.gesture = null;
+    this.context.clearRect(0, 0, this.canvas.width, this.canvas.height);
     this.pending = null;
     document.body.classList.remove("map-open");
     element("map-open").setAttribute("aria-pressed", "false");
-    for (const id of ["map-overlay", "map-hud", "map-help"])
-      element(id).hidden = true;
+    element("map-hud").hidden = true;
+    this.navigationChanged();
   }
   /** 输入使用 CSS 像素，与射线画布的渲染分辨率无关。 */
   point({ x, y }: {x:number; y:number}) {
@@ -307,31 +367,35 @@ export class FullscreenMap {
   }
   /** 缩放前后固定鼠标下的水平面锚点。 */
   zoom({ span, x, y }: {span:number; x:number; y:number}) {
+    if (!this.orthographic) return;
+    const center = this.center;
     const before = this.point({ x, y });
-    this.span = Math.max(8, Math.min(65536, span));
+    this.pose.ortho = Math.max(8, Math.min(65536, span));
+    this.center = center;
     const after = this.point({ x, y });
-    this.center = this.center.map((v, i) => v + before[i] - after[i]);
+    this.center = center.map((v, i) => v + before[i] - after[i]);
     this.pending = null;
   }
   /** 已加载区域直接拾取；缺少区域时移动窗口后沿原来的射线重试。 */
   choose({ x, y }: {x:number; y:number}) {
+    const pixel = { width: innerWidth, height: innerHeight, x, y };
+    if (!this.orthographic) { this.pick(this.camera, pixel); return; }
     const point = this.point({ x, y });
     if (this.isOverview) {
-      this.center = point;
-      this.span =
+      this.pose.position = point;
+      this.pose.ortho =
         ((this.farRadius * 32) /
           Math.max(
             innerWidth / innerHeight,
-            1 / Math.abs(Math.sin(this.pitch)),
+            1 / Math.abs(Math.sin(this.pose.pitch)),
           )) *
         0.75;
       return;
     }
-    const pixel = { width: innerWidth, height: innerHeight, x, y },
-      camera = this.camera;
+    const camera = this.camera;
     if (!this.session?.published(Math.floor(point[0] / 128), Math.floor(point[2] / 128))) {
       this.select(null);
-      this.center = point;
+      this.pose.position = point;
       this.pending = { camera, pixel };
       element<HTMLOutputElement>("map-selection").textContent = "等待所选位置的 r2region 加载…";
       return;
@@ -379,13 +443,13 @@ export class FullscreenMap {
     if (!this.open)
       return {
         camera: this.mainCamera,
-        center: this.mainCamera.position,
+        center: this.center,
         objects: true,
         overview: false,
         fog: settings.fog ? settings.farRadius * 16 : Infinity,
       };
-    this.isOverview = this.overview(settings.farRadius);
-    element<HTMLInputElement>("map-zoom").value = String(Math.log2(this.span));
+    this.isOverview = this.orthographic && this.overview(settings.farRadius);
+    if (this.orthographic) element<HTMLInputElement>("map-zoom").value = String(Math.log2(this.span));
     return {
       camera: this.camera,
       center: this.center,
@@ -407,7 +471,7 @@ export class FullscreenMap {
     if (this.isOverview) position[1] = this.center[1];
     this.arrow?.setPosition(position);
     this.arrow?.setDirection(cameraBasis(this.mainCamera).forward);
-    this.drawBackground();
+    if (this.orthographic) this.drawBackground();
   }
   /** 叠加标记与区块占用使用同一个投影，旋转后仍与地形对齐。 */
   screen(point: number[]) {
@@ -487,6 +551,7 @@ export class FullscreenMap {
   }
   dispose() {
     this.hide();
+    this.resetInput();
     this.events.abort();
   }
 }

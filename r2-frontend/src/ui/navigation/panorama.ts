@@ -55,7 +55,7 @@ export function bindPanorama(map: FullscreenMap, snapshot: () => Snapshot | null
   }
   element("map-panorama").onclick = () => {
     const options = snapshot();
-    if (!options || !map.open || job) return;
+    if (!options || !map.open || !map.orthographic || job) return;
     state = { ...options, camera: map.camera, planeY: map.center[1] };
     const corners = [0, innerWidth].flatMap(x => [0, innerHeight].map(y => map.point({ x, y })));
     for (const [key, axis] of [["x", 0], ["z", 2]] as const) {

@@ -109,7 +109,7 @@
     </svg>
 
     <canvas id="view" tabindex="0" aria-label="三维世界视图"></canvas>
-    <canvas id="map-overlay" tabindex="0" aria-label="全屏地图" hidden></canvas>
+    <canvas id="map-overlay" tabindex="0" aria-label="正交视图导航" hidden></canvas>
     <div id="readouts" class="chrome">
       <canvas id="axes" aria-hidden="true"></canvas>
       <output id="resolution-value" aria-label="采样宽高"></output>
@@ -181,9 +181,9 @@
     </aside>
     <aside id="map-help" class="panel chrome" hidden>
       <p data-input="mouse">
-        左键平移 · 右键旋转 / 俯仰 · 滚轮围绕光标缩放 · 单击选点 · Esc 关闭
+        左键平移 · 右键旋转 / 俯仰 · 滚轮围绕光标缩放<span class="map-only"> · 单击选点 · Esc 关闭</span>
       </p>
-      <p data-input="touch">单指平移 · 双指旋转和缩放 · 轻点选点</p>
+      <p data-input="touch">单指平移 · 双指旋转和缩放 · 三指上下滑动调俯仰<span class="map-only"> · 轻点选点</span></p>
     </aside>
     <div id="movepad" class="chrome" aria-label="触屏移动">
       <div class="pad-rise">
@@ -250,7 +250,7 @@
           </dt>
           <dd>加入阴影、远景雾和水面反射，适合观察光照或取景。</dd>
           <dt>正交视图</dt>
-          <dd>在普通视图中切换透视和正交，保留相机的位置和朝向。小地图及全景导出固定使用正交投影。</dd>
+          <dd>主视图和小地图都可以切换投影。正交时拖动平移、旋转和缩放，透视时拖动转向并用键盘或触屏方向键飞行。小地图在正交视图下可以导出全景。</dd>
           <dt>
             <svg aria-hidden="true"><use href="#i-eye" /></svg>隐藏
             HUD
@@ -578,8 +578,8 @@
               <option value="128">128 方块 / 秒</option>
             </select></label>
           <p class="hint">
-            <span data-input="mouse">开启手套后单击查看 SNBT · 拖动转向 · WASD 水平移动 · 空格上升 / Shift 下降 · 滚轮前后</span>
-            <span data-input="touch">开启手套后轻点查看 SNBT · 单指拖动转向 · 左侧十字键水平移动 · 右侧按钮升降</span>
+            <span data-input="mouse">透视视图：拖动转向 · WASD 水平移动 · 空格上升 / Shift 下降 · 滚轮前后</span>
+            <span data-input="touch">透视视图：单指拖动转向 · 左侧十字键水平移动 · 右侧按钮升降</span>
           </p>
         </section>
         <section id="settings-light" role="tabpanel" aria-labelledby="tab-light" hidden>

@@ -45,9 +45,9 @@ export function createView({ renderer, camera, settings, startup: externalStartu
   const compositor = createCompositor(renderer.device, viewCanvas);
   const layers = createViewerLayers(renderer.device, compositor.format);
   const jump = (position: number[]) => { camera.position = position; };
-  const map = new FullscreenMap({ renderer, camera, jump, overlay: layers.overlay });
+  const map = new FullscreenMap({ renderer, camera, jump, overlay: layers.overlay, onMainTap: inspectAt, navigationChanged });
   const inspector = createSNBTInspector(layers.overlay, () => map.open);
-  const controls = new FlightControls(viewCanvas, camera, event => {
+  function inspectAt(event: PointerEvent) {
     const rect = viewCanvas.getBoundingClientRect();
     const pixel = {
       width: rect.width,
@@ -58,6 +58,10 @@ export function createView({ renderer, camera, settings, startup: externalStartu
       voxel: shownTier === "voxel",
     };
     void inspector.pick(displayedCamera ?? camera, pixel).catch(error => hud.error(String(error)));
+  }
+  const controls = new FlightControls(viewCanvas, camera, event => {
+    if (map.open) map.choose({ x: event.clientX, y: event.clientY });
+    else inspectAt(event);
   });
   const events = new AbortController();
   bindMovePad(element("movepad"), controls, events.signal);
@@ -90,24 +94,36 @@ export function createView({ renderer, camera, settings, startup: externalStartu
   let displayedAspect = 1;
 
   const projection = element<HTMLButtonElement>("projection");
-  let orthoSpan = camera.ortho ?? 32;
+  const panoramaButton = element<HTMLButtonElement>("map-panorama");
+  const mapZoom = element<HTMLInputElement>("map-zoom");
+  let navigation: { pose: Camera; ortho: boolean; locked: boolean } | undefined;
+  function navigationChanged() {
+    syncProjection();
+    (map.orthographic ? mapCanvas : viewCanvas).focus({ preventScroll: true });
+  }
   function syncProjection() {
-    const active = map.open || camera.ortho !== undefined;
-    const pressed = String(active);
-    if (projection.getAttribute("aria-pressed") !== pressed) projection.setAttribute("aria-pressed", pressed);
-    const locked = map.open || !!photo || photoWaiting || stopped;
-    if (projection.disabled !== locked) projection.disabled = locked;
-    const title = map.open ? "小地图使用正交视图" : active ? "切换到透视视图" : "切换到正交视图";
-    if (projection.title !== title) projection.title = title;
+    const ortho = map.orthographic;
+    const pose = map.pose, locked = !!photo || photoWaiting || stopped;
+    if (navigation?.pose === pose && navigation.ortho === ortho && navigation.locked === locked) return;
+    if (navigation?.pose !== pose || navigation.ortho !== ortho) {
+      controls.cancel();
+      map.resetInput();
+      controls.camera = pose;
+      controls.enabled = !ortho;
+    }
+    navigation = { pose, ortho, locked };
+    mapCanvas.hidden = !ortho;
+    element("map-help").hidden = !ortho;
+    element("movepad").hidden = ortho;
+    mapZoom.disabled = !ortho;
+    projection.setAttribute("aria-pressed", String(ortho));
+    projection.disabled = locked;
+    projection.title = ortho ? "切换到透视视图" : "切换到正交视图";
+    panoramaButton.disabled = !map.open || !ortho || projection.disabled;
+    panoramaButton.title = ortho ? "导出全景" : "切换到正交视图后可导出全景";
   }
   projection.onclick = () => {
-    if (map.open || photo || photoWaiting || stopped) return;
-    if (camera.ortho === undefined) camera.ortho = orthoSpan;
-    else {
-      orthoSpan = camera.ortho;
-      delete camera.ortho;
-    }
-    syncProjection();
+    if (!projection.disabled) map.toggleProjection();
   };
 
   function frameSize(scale: number, pixelLimit = Infinity) {
@@ -120,7 +136,8 @@ export function createView({ renderer, camera, settings, startup: externalStartu
   }
   let activeSession: WorldSession | null = null;
   const panorama = bindPanorama(map, () => {
-    if (!activeSession || stopped || photo || photoWaiting) return null;
+    const span = map.pose.ortho;
+    if (!map.open || span === undefined || !activeSession || stopped || photo || photoWaiting) return null;
     const world = scene();
     const filter = settings.stillAccumulation ? settings.accumulationFilter : "off";
     const post = { denoise: filter, superResolution: settings.superResolution,
@@ -129,7 +146,7 @@ export function createView({ renderer, camera, settings, startup: externalStartu
     return {
       session: activeSession, name: world.name || "地图", farRadius: settings.farRadius,
       nearRadius: settings.nearRadius, nearPosition: [...camera.position],
-      pixelsPerBlock: frameSize(Number(settings.resolution)).height / map.camera.ortho,
+      pixelsPerBlock: frameSize(Number(settings.resolution)).height / span,
       tier: settings.stillAccumulation ? "accumulation" : settings.tier,
       samples: Math.max(1, renderer.accumulated, supersample ** 2), supersample,
       lighting: { ...lighting(appearance, settings.time), time: performance.now() / 1000,
@@ -227,7 +244,7 @@ export function createView({ renderer, camera, settings, startup: externalStartu
 
   function setPhotoButton() {
     if (stopped) return;
-    element<HTMLButtonElement>("map-panorama").disabled = !!photo || photoWaiting;
+    syncProjection();
     const kind = photo?.kind ?? (photoWaiting ? "photo" : null);
     element<HTMLButtonElement>("photo").setAttribute("aria-pressed", String(kind === "photo"));
     element<HTMLButtonElement>("photo").title = element<HTMLButtonElement>("photo").ariaLabel =
@@ -383,7 +400,6 @@ export function createView({ renderer, camera, settings, startup: externalStartu
     wasOverview = view.overview;
     currentView = view;
     if (renderer.ready(settings.tier)) shownTier = settings.tier;
-    controls.enabled = view.objects;
     controls.update(Math.min(0.05, elapsedSeconds), Number(settings.speed));
     if (settings.timeFlow) {
       settings.time = (settings.time + (elapsedSeconds * 24) / 240) % 24;
@@ -478,7 +494,7 @@ export function createView({ renderer, camera, settings, startup: externalStartu
     if (now - statusAt > 100) {
       syncAngles();
       hud.position(camera.position);
-      drawAxes(element<HTMLCanvasElement>("axes"), camera);
+      drawAxes(element<HTMLCanvasElement>("axes"), view.camera);
       const fps = rate.fps;
       const tiles = renderer.tileProgress;
       element<HTMLOutputElement>("fps").textContent = !changed && !rate.waiting
