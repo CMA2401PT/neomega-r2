@@ -69,7 +69,7 @@ export class FullscreenMap {
         y: innerHeight / 2,
       });
     window.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && this.open) {
+      if (event.key === "Escape" && this.open && !document.querySelector("dialog[open]")) {
         event.preventDefault();
         this.hide();
       }

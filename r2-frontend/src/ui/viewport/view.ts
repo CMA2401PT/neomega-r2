@@ -10,6 +10,7 @@ import { element } from "../layout/dom.ts";
 import { createSNBTInspector } from "./snbt-inspector.ts";
 import { FrameRate } from "./frame-rate.ts";
 import { createHUD } from "../layout/hud.ts";
+import { bindPanorama } from "../navigation/panorama.ts";
 import { FullscreenMap } from "../navigation/map.ts";
 import { bindMovePad } from "../navigation/movepad.ts";
 import { bindPresets, windowResolution } from "../settings/presets.ts";
@@ -96,6 +97,26 @@ export function createView({ renderer, camera, settings, startup: externalStartu
     );
     return { width: Math.max(1, Math.round(innerWidth * factor)), height: Math.max(1, Math.round(innerHeight * factor)) };
   }
+  let activeSession: WorldSession | null = null;
+  const panorama = bindPanorama(map, () => {
+    if (!activeSession || stopped || photo || photoWaiting) return null;
+    const world = scene();
+    const filter = settings.stillAccumulation ? settings.accumulationFilter : "off";
+    const post = { denoise: filter, superResolution: settings.superResolution,
+      saveSuperResolution2x: settings.saveSuperResolution2x };
+    const supersample = settings.exportSupersample;
+    return {
+      session: activeSession, name: world.name || "地图", farRadius: settings.farRadius,
+      nearRadius: settings.nearRadius, nearPosition: [...camera.position],
+      pixelsPerBlock: frameSize(Number(settings.resolution)).height / map.camera.ortho,
+      tier: settings.stillAccumulation ? "accumulation" : settings.tier,
+      samples: Math.max(1, renderer.accumulated, supersample ** 2), supersample,
+      lighting: { ...lighting(appearance, settings.time), time: performance.now() / 1000,
+        fog: Infinity, ...(world.ocean == null ? {} : { ocean: world.ocean }) },
+      readFrame: async frame => (await compositor.readFrame(frame, post)).rgba,
+      outputScale: post.superResolution !== "off" && post.saveSuperResolution2x ? 2 : 1,
+    };
+  }, () => { drawn = ""; last = undefined; rate.reset(); });
   const sizeReadout = element<HTMLOutputElement>("resolution-value");
   let sampleWidth = 0, sampleHeight = 0;
   /** 显示当前画面的采样宽高，开启超分时仍沿用射线采样尺寸。 */
@@ -111,6 +132,7 @@ export function createView({ renderer, camera, settings, startup: externalStartu
   function stopRendering(reason: string) {
     if (stopped) return;
     stopped = true;
+    panorama.close();
     renderer.cancelAccumulation();
     taskStatus.hidden = true;
     element("photo-progress").hidden = true;
@@ -184,6 +206,7 @@ export function createView({ renderer, camera, settings, startup: externalStartu
 
   function setPhotoButton() {
     if (stopped) return;
+    element<HTMLButtonElement>("map-panorama").disabled = !!photo || photoWaiting;
     const kind = photo?.kind ?? (photoWaiting ? "photo" : null);
     element<HTMLButtonElement>("photo").setAttribute("aria-pressed", String(kind === "photo"));
     element<HTMLButtonElement>("photo").title = element<HTMLButtonElement>("photo").ariaLabel =
@@ -218,7 +241,7 @@ export function createView({ renderer, camera, settings, startup: externalStartu
   }, { signal: events.signal });
 
   function startPhoto(kind: PhotoJob["kind"]) {
-    if (stopped) return;
+    if (stopped || panorama.running) return;
     const world = scene();
     photoWaiting = false;
     if (!currentView) return;
@@ -293,7 +316,8 @@ export function createView({ renderer, camera, settings, startup: externalStartu
   function frame(now: number, world: ViewerWorld | WorldSession | null, options?: FrameOptions) {
     inspector.setWorld(world && "session" in world ? world : null);
     const session = world && "session" in world ? world.session : world;
-    if (stopped) return;
+    activeSession = session;
+    if (stopped || panorama.running) return;
     try {
       drawFrame(now, session, options);
     } catch (error) {
@@ -509,6 +533,8 @@ export function createView({ renderer, camera, settings, startup: externalStartu
     hud, map, frame, refreshSettings, cancelPhoto, frames: rate.intervals,
     get fps() { return rate.fps; },
     setWorld(loaded: boolean, readChunks?: () => ArrayBuffer | Promise<ArrayBuffer>) {
+      panorama.close();
+      activeSession = null;
       inspector.setWorld(null);
       drawn = "";
       rate.reset();
@@ -519,6 +545,7 @@ export function createView({ renderer, camera, settings, startup: externalStartu
       return map.setWorld(readChunks);
     },
     dispose() {
+      panorama.close();
       inspector.setWorld(null);
       stopped = true;
       startup.finish();

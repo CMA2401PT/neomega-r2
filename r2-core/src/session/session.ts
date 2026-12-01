@@ -110,6 +110,7 @@ interface Entry extends RegionCoord {
   /** 当前要的近景对象；空串表示不需要。 */
   objectSignature: string;
   objectsLoaded: string;
+  objectFailure?: string;
   objectRequest: number;
   failed: string | null;
 }
@@ -142,6 +143,9 @@ export class WorldSession {
   private uploadMS = 0;
   private prepareMS = 0;
   private disposed = false;
+  private readonly readiness = new EventTarget();
+  private workerFailure?: string;
+  private focusVersion = 0;
   private signature = "";
   private center: number[] | null = null;
   private farCenter: number[] = [0, 0, 0];
@@ -177,7 +181,11 @@ export class WorldSession {
       });
     }
     this.worker.onmessage = (event: MessageEvent<WorkerResponse>) => this.message(event.data);
-    this.worker.onerror = (event) => this.onError(event.message);
+    this.worker.onerror = (event) => {
+      this.workerFailure = event.message || "区域准备线程已停止";
+      this.notifyReadiness();
+      this.onError(this.workerFailure);
+    };
     this.post({ type: "init", catalog: renderer.catalog, states: renderer.states });
     source.open({
       region: (x, z, data) => this.receiveRegion(x, z, data),
@@ -186,6 +194,7 @@ export class WorldSession {
         if (!entry?.objectSignature) return;
         const request = ++entry.objectRequest;
         entry.objectsLoaded = "";
+        entry.objectFailure = undefined;
         this.objectQueue = this.objectQueue.then(() => {
           if (entry.objectRequest === request && this.entries.get(entry.key) === entry)
             return this.receiveObjects(x, z, descriptors, complete);
@@ -251,6 +260,7 @@ export class WorldSession {
       signature = `${center.join("/")}/${farCenter.join("/")}/${nearRadius}/${regionRadius}`;
     if (signature === this.signature) return;
     this.signature = signature;
+    this.focusVersion++;
     this.center = center;
     this.farCenter = position.map((v) => v / 16);
     this.nearRadius = nearRadius;
@@ -335,6 +345,7 @@ export class WorldSession {
         }
         entry.objectRequest++;
         entry.objectSignature = objectSignature;
+        entry.objectFailure = undefined;
       }
     }
     change.regions.add.sort((a, b) => this.priority(a) - this.priority(b));
@@ -347,6 +358,7 @@ export class WorldSession {
     )
       this.source.want(change);
     this.pump();
+    this.notifyReadiness();
   }
 
   private receiveRegion(x: number, z: number, data: ArrayBuffer | null): void {
@@ -375,10 +387,12 @@ export class WorldSession {
       if ((error as Error)?.name !== "AbortError" && current()) {
         // 已就绪的对象仍可绘制，下一份区域快照可以重试失败的对象。
         entry.objectsLoaded = signature;
-        this.onError(`区域 (${x}, ${z}) 的近景外观加载失败：${error}`);
+        entry.objectFailure = `区域 (${x}, ${z}) 的近景外观加载失败：${error}`;
+        this.onError(entry.objectFailure);
       }
     } finally {
       this.pump();
+      this.notifyReadiness();
     }
   }
 
@@ -387,6 +401,7 @@ export class WorldSession {
     if (this.disposed || !entry) return;
     entry.failed = String((error as Error)?.message ?? error);
     if (entry.state === "waiting") entry.state = "failed";
+    this.notifyReadiness();
     this.onError(`区域 (${x}, ${z}) 加载失败：${entry.failed}`);
   }
 
@@ -457,10 +472,14 @@ export class WorldSession {
       }
       const entry = this.preparing?.entry ?? (data.key ? this.entries.get(data.key) : undefined);
       if (entry) this.receiveError(entry.x, entry.z, data.error);
-      else this.onError(data.error);
+      else {
+        this.workerFailure = data.error;
+        this.onError(data.error);
+      }
       this.preparing = null;
     }
     this.pump();
+    this.notifyReadiness();
   }
 
   /** 在绘制前发布一个准备好的区域；每帧最多一个，上传不会让单帧卡顿太久。 */
@@ -478,6 +497,41 @@ export class WorldSession {
       }
     }
     this.pump();
+  }
+
+  private notifyReadiness(): void {
+    this.readiness.dispatchEvent(new Event("change"));
+  }
+
+  /** 等待最近一次 focus 指定的窗口可绘制。离屏调用也会推进 GPU 发布。
+   * 默认等近景对象；只画静态方块时可传 objects: false。取消、窗口切换或加载失败会拒绝 Promise。 */
+  async waitUntilReady({ objects = true, signal }: { objects?: boolean; signal?: AbortSignal } = {}): Promise<void> {
+    const version = this.focusVersion;
+    for (;;) {
+      signal?.throwIfAborted();
+      if (this.disposed) throw Error("世界会话已关闭");
+      if (!this.center) throw Error("请先用 focus 指定观察窗口");
+      if (version !== this.focusVersion) throw Error("等待期间观察窗口已改变");
+      if (this.workerFailure) throw Error(this.workerFailure);
+      this.publish();
+      const stats = this.stats;
+      if (stats.failure) throw Error(stats.failure);
+      if (objects) {
+        for (const entry of this.entries.values())
+          if (entry.near && entry.objectFailure) throw Error(entry.objectFailure);
+      }
+      if (!this.textureChange && !stats.pending && (!objects || !stats.nearPending)) return;
+      // 挂起到下一次状态变化；没有交互帧或等待慢速数据源时也不轮询。
+      await new Promise<void>(resolve => {
+        const wake = () => {
+          this.readiness.removeEventListener("change", wake);
+          signal?.removeEventListener("abort", wake);
+          resolve();
+        };
+        this.readiness.addEventListener("change", wake);
+        signal?.addEventListener("abort", wake);
+      });
+    }
   }
 
   /** 这个区域的方块是否已经显示。 */
@@ -509,6 +563,7 @@ export class WorldSession {
     } finally {
       this.textureChange = null;
       this.pump();
+      this.notifyReadiness();
     }
   }
 
@@ -543,6 +598,7 @@ export class WorldSession {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.notifyReadiness();
     this.textureChange?.reject(Error("会话已经关闭"));
     this.source.close();
     this.worker.terminate();

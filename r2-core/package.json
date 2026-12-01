@@ -8,6 +8,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./extra-utils/large-view": {
+      "types": "./dist/extra-utils/large-view/index.d.ts",
+      "import": "./dist/extra-utils/large-view/index.js"
     }
   },
   "files": [
@@ -15,7 +19,7 @@
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
-    "check": "tsc --noEmit",
+    "check": "tsc --noEmit && tsc --noEmit -p extra-utils",
     "test": "node --test tests/*.test.mjs"
   },
   "devDependencies": {

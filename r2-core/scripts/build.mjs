@@ -14,6 +14,7 @@ const tscBin = join(dirname(require.resolve("typescript/package.json")), "bin/ts
 
 rmSync(dist, { recursive: true, force: true });
 execFileSync(process.execPath, [tscBin, "-p", root], { stdio: "inherit" });
+execFileSync(process.execPath, [tscBin, "-p", join(root, "extra-utils")], { stdio: "inherit" });
 execFileSync(process.execPath, [join(root, "shaders/convert.cjs")], { stdio: "inherit" });
 
 async function bundle(entry, { format = "esm", define = {} } = {}) {

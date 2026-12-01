@@ -44,6 +44,7 @@ const styleCSS = readFileSync(join(root, "src/ui/layout/style.css"), "utf8");
 async function bundle(entry, { format = "esm", define = {}, globalName, externalDeps = false } = {}) {
   const result = await build({
     alias: externalDeps ? {} : {
+      "neomega-r2-core/extra-utils/large-view": join(coreDist, "extra-utils/large-view/index.js"),
       "neomega-r2-core": join(coreDist, "release/r2-core.js"),
       "neomega-r2-materials": join(assetsDist, "release/r2-materials.js"),
     },

@@ -105,6 +105,20 @@ export function createCompositor(device: GPUDevice, canvas: HTMLCanvasElement) {
     return bind;
   }
 
+  async function readFrame(frame: FrameOutput, options: ExportPNGOptions) {
+    const denoise = options.denoise ?? "off";
+    const model = options.superResolution ?? "off";
+    const scale = model !== "off" && options.saveSuperResolution2x ? 2 : 1;
+    const size = { width: frame.width * scale, height: frame.height * scale };
+    if (Math.max(size.width, size.height) > device.limits.maxTextureDimension2D) {
+      throw Error("PNG 的边长超过设备上限，请降低输出尺寸或关闭「保存 2× 超分原图」。");
+    }
+    const enc = device.createCommandEncoder();
+    const image = processFrame(enc, frame, denoise, model, size);
+    device.queue.submit([enc.finish()]);
+    return { rgba: await readTexture(device, image, 4), ...size };
+  }
+
   return {
     format,
     get bytes() {
@@ -176,19 +190,10 @@ export function createCompositor(device: GPUDevice, canvas: HTMLCanvasElement) {
       device.queue.submit([enc.finish()]);
       return true;
     },
+    readFrame,
     async renderToPNG(frame: FrameOutput, options: ExportPNGOptions = {}): Promise<Blob> {
-      const denoise = options.denoise ?? "off";
-      const model = options.superResolution ?? "off";
-      const scale = model !== "off" && options.saveSuperResolution2x ? 2 : 1;
-      const size = { width: frame.width * scale, height: frame.height * scale };
-      if (Math.max(size.width, size.height) > device.limits.maxTextureDimension2D) {
-        throw Error("PNG 的边长超过设备上限，请降低输出尺寸或关闭「保存 2× 超分原图」。");
-      }
-      const enc = device.createCommandEncoder();
-      const image = processFrame(enc, frame, denoise, model, size);
-      device.queue.submit([enc.finish()]);
-      const rgba = await readTexture(device, image, 4);
-      return rgbaToPNG(rgba, size.width, size.height);
+      const { rgba, width, height } = await readFrame(frame, options);
+      return rgbaToPNG(rgba, width, height);
     },
     dispose() {
       lastPresented = "";

@@ -1107,3 +1107,22 @@ body.map-open #movepad {
 }
 
 #block-entity-text { white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; user-select: text; }
+
+#map-panorama {
+  position: fixed;
+  z-index: 5;
+  right: max(14px, env(safe-area-inset-right));
+  bottom: var(--dock-gap);
+}
+body:not(.map-open) #map-panorama, body[data-sheet] #map-panorama { display: none; }
+#panorama-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+  padding: 0;
+  border: 0;
+}
+#panorama-fields input { width: 100%; }
+@media (max-width: 700px) {
+  #map-panorama { bottom: calc(var(--dock-gap) + var(--dock-height)); }
+}

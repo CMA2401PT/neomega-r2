@@ -486,6 +486,27 @@
           aria-label="地图跨度" /><svg><use href="#i-plus" /></svg></label
       ><i class="divider"></i><button id="map-jump" disabled>跳转</button>
     </footer>
+    <button id="map-panorama" class="panel" aria-haspopup="dialog">导出全景</button>
+    <dialog id="panorama-dialog" class="panel dialog" aria-labelledby="panorama-title">
+      <form id="panorama-form">
+        <header class="dialog-header"><h2 id="panorama-title">导出全景</h2></header>
+        <div class="dialog-body">
+          <p class="hint">输入两个对角的区块坐标，含首尾区块。按地图中心高度取景，保留当前朝向和光影。</p>
+          <fieldset id="panorama-fields">
+            <label class="field">起点 X<input name="x1" type="number" step="1" required></label>
+            <label class="field">起点 Z<input name="z1" type="number" step="1" required></label>
+            <label class="field">终点 X<input name="x2" type="number" step="1" required></label>
+            <label class="field">终点 Z<input name="z2" type="number" step="1" required></label>
+            <label class="field">每格像素数<input name="density" type="number" step="any" required></label>
+          </fieldset>
+        </div>
+        <footer class="dialog-footer">
+          <output id="panorama-status" role="status"></output>
+          <button type="button" id="panorama-cancel" class="button">取消</button>
+          <button type="submit" id="panorama-save" class="button primary">导出 PNG</button>
+        </footer>
+      </form>
+    </dialog>
     <output id="task-status" class="panel" role="status" hidden></output>
     <div id="notice" class="panel" role="status" hidden></div>
     <dialog id="preset-dialog" class="panel dialog" aria-labelledby="preset-dialog-title">

@@ -70,6 +70,10 @@ session.publish();
 renderer.render({ position: [8, 6, 20], yaw: 0, pitch: -0.4 }, { width: 1280, height: 720 });
 ```
 
+离屏绘制时，在 `focus()` 后调用 `await session.waitUntilReady({ objects: false, signal })`。它会等待所需来源区域就绪，并主动把可见区域的最新版本发布到 GPU。默认也等待近景对象。窗口改变、区域加载失败、会话关闭或信号取消时，Promise 会拒绝。随后可用 `render(camera, { ..., synchronize: true })` 等待绘制完成并读回像素。
+
+[大图导出工具](extra-utils/large-view/index.ts) 通过独立入口 `neomega-r2-core/extra-utils/large-view` 提供。它按区块范围移动同一会话的窗口，在固定光照下绘制重叠的正交瓦片，逐带压缩为 PNG。调用期间由导出器独占该会话的窗口和绘制操作。
+
 热替换材质包时调用 `await session.setTextures(set)`（`set` 由 `neomega-r2-materials` 的 `compileMaterialPack` 生成）。
 
 ### 区域编码与活动对象

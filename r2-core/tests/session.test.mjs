@@ -78,3 +78,45 @@ test("失败区域退出等待，邻区完成不会掩盖错误，重新提交�
   session.focus([-145, 64, -145], {nearRadius: 1, farRadius: 9});
   assert.equal(session.stats.wanted, 16);
 });
+
+test("离屏等待推进发布，区分近景、失败、切换、取消和关闭", async t => {
+  const previous = globalThis.Worker;
+  globalThis.Worker = class {
+    postMessage(m) {
+      if (m.type === "put") setImmediate(() => this.onmessage({ data: { ...m, type: "stored" } }));
+      if (m.type === "prepare") setImmediate(() => this.onmessage({ data: {
+        type: "prepared", request: m.request,
+        result: { key: m.x + "/" + m.z, stats: { sections: 0, unknown: 0, prepareMS: 0 } },
+      } }));
+    }
+    terminate() {}
+  };
+  t.after(() => { globalThis.Worker = previous; });
+  let sink, request;
+  const gpu = { regions: new Map(), allocator: { used: 0 }, setWindow() {},
+    install(r) { this.regions.set(r.key, r); }, remove(k) { this.regions.delete(k); } };
+  const session = new WorldSession({ catalog: { models: [] }, createWorld: () => gpu,
+    objects: { objects: new Map(), references: () => [], async setRegion() {}, removeRegion() {}, clear() {} }
+  }, { open(s) { sink = s; }, want(r) { request = r; }, close() {} }, { registry: {}, onError() {} });
+  await assert.rejects(session.waitUntilReady(), /focus/);
+  session.focus([0, 64, 0], { nearRadius: 1, farRadius: 8 });
+  for (const { x, z } of request.regions.add) sink.region(x, z, null);
+  await session.waitUntilReady({ objects: false });
+  assert.equal(session.stats.loaded, session.stats.wanted);
+  assert.ok(session.stats.nearPending > 0);
+  const controller = new AbortController();
+  const canceled = session.waitUntilReady({ signal: controller.signal });
+  controller.abort();
+  await assert.rejects(canceled, { name: "AbortError" });
+  for (const { x, z } of request.objects.add) sink.objects(x, z, []);
+  await session.waitUntilReady();
+  sink.error(0, 0, Error("坏区块"));
+  await assert.rejects(session.waitUntilReady(), /坏区块/);
+  session.focus([8192, 64, 0], { nearRadius: 1, farRadius: 8 });
+  const changed = session.waitUntilReady();
+  session.focus([16384, 64, 0], { nearRadius: 1, farRadius: 8 });
+  await assert.rejects(changed, /窗口已改变/);
+  const closed = session.waitUntilReady();
+  session.dispose();
+  await assert.rejects(closed, /已关闭/);
+});
