@@ -501,7 +501,7 @@
       <form id="panorama-form">
         <header class="dialog-header"><h2 id="panorama-title">导出全景</h2></header>
         <div class="dialog-body">
-          <p class="hint">输入两个对角的区块坐标，含首尾区块。按地图中心高度取景，保留当前朝向和光影。</p>
+          <p class="hint">输入两个对角的方块坐标，包含起点和终点。导出范围自动向外补齐到 16 格边界。</p>
           <fieldset id="panorama-fields">
             <label class="field">起点 X<input name="x1" type="number" step="1" required></label>
             <label class="field">起点 Z<input name="z1" type="number" step="1" required></label>
@@ -509,6 +509,7 @@
             <label class="field">终点 Z<input name="z2" type="number" step="1" required></label>
             <label class="field">每格像素数<input name="density" type="number" step="any" required></label>
           </fieldset>
+          <p id="panorama-range" class="hint"></p>
         </div>
         <footer class="dialog-footer">
           <output id="panorama-status" role="status"></output>

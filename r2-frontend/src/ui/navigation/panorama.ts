@@ -18,13 +18,20 @@ export function bindPanorama(map: FullscreenMap, snapshot: () => Snapshot | null
   const fields = element<HTMLFieldSetElement>("panorama-fields");
   const save = element<HTMLButtonElement>("panorama-save");
   const status = element<HTMLOutputElement>("panorama-status");
+  const range = element("panorama-range");
   const input = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
   let state: (Snapshot & { camera: Camera; planeY: number }) | null = null;
   let job: AbortController | null = null;
 
   function values() {
-    const bounds: ChunkBounds = { x1: input("x1").valueAsNumber, z1: input("z1").valueAsNumber,
-      x2: input("x2").valueAsNumber, z2: input("z2").valueAsNumber };
+    function chunkAt(name: string) {
+      const block = input(name).valueAsNumber;
+      if (!Number.isSafeInteger(block)) throw Error("请输入整数方块坐标");
+      return Math.floor(block / 16);
+    }
+    const x1 = chunkAt("x1"), x2 = chunkAt("x2"), z1 = chunkAt("z1"), z2 = chunkAt("z2");
+    const bounds: ChunkBounds = { x1: Math.min(x1, x2), x2: Math.max(x1, x2),
+      z1: Math.min(z1, z2), z2: Math.max(z1, z2) };
     return { bounds, pixelsPerBlock: input("density").valueAsNumber };
   }
   function measure() {
@@ -32,9 +39,11 @@ export function bindPanorama(map: FullscreenMap, snapshot: () => Snapshot | null
     try {
       const { bounds, pixelsPerBlock } = values();
       const { width, height } = panoramaSize(state.camera, bounds, pixelsPerBlock);
+      range.textContent = `实际方块范围（${bounds.x1 * 16}, ${bounds.z1 * 16}）至（${bounds.x2 * 16 + 15}, ${bounds.z2 * 16 + 15}）`;
       status.textContent = `${width * state.outputScale} × ${height * state.outputScale} 像素`;
       save.disabled = false;
     } catch (e) {
+      range.textContent = "";
       status.textContent = e instanceof Error ? e.message : String(e);
       save.disabled = true;
     }
@@ -50,7 +59,7 @@ export function bindPanorama(map: FullscreenMap, snapshot: () => Snapshot | null
     state = { ...options, camera: map.camera, planeY: map.center[1] };
     const corners = [0, innerWidth].flatMap(x => [0, innerHeight].map(y => map.point({ x, y })));
     for (const [key, axis] of [["x", 0], ["z", 2]] as const) {
-      const coords = corners.map(p => p[axis] / 16);
+      const coords = corners.map(p => p[axis]);
       input(key + "1").value = String(Math.floor(Math.min(...coords)));
       input(key + "2").value = String(Math.ceil(Math.max(...coords)) - 1);
     }
