@@ -68,15 +68,19 @@ export function decodeRegion(buffer: ArrayBuffer, states: Uint32Array): SourceR2
   return { sections, unknown, bytes: buffer.byteLength };
 }
 export function unpack(section: SourceSubchunk): Uint32Array {
-  const cells = new Uint32Array(4096),
-    { bits, palette, words } = section,
-    per = Math.floor(32 / bits),
-    mask = (1 << bits) - 1;
-  for (let i = 0; i < 4096; i++)
-    cells[i] =
-      palette[
-        bits ? (words[Math.floor(i / per)] >>> ((i % per) * bits)) & mask : 0
-      ];
+  return unpackInto(section, new Uint32Array(4096));
+}
+function unpackInto({ bits, palette, words }: SourceSubchunk, cells: Uint32Array) {
+  const perWord = Math.floor(32 / bits), mask = (1 << bits) - 1;
+  if (!bits || perWord <= 0) return cells.fill(palette[0]);
+  for (let i = 0, wordIndex = 0; i < cells.length; wordIndex++) {
+    let word = words[wordIndex];
+    const end = Math.min(i + perWord, cells.length);
+    while (i < end) {
+      cells[i++] = palette[word & mask];
+      word >>>= bits;
+    }
+  }
   return cells;
 }
 function empty(position: number[]): SourceSubchunk {
@@ -88,8 +92,8 @@ function empty(position: number[]): SourceSubchunk {
   };
 }
 /** 只替换已准备好实例的本体；同 section 的其他方块保留原值。 */
-function replaceCells(section: SourceSubchunk, indices: number[]): SourceSubchunk {
-  const cells = unpack(section);
+function replaceCells(section: SourceSubchunk, indices: number[], cells: Uint32Array): SourceSubchunk {
+  unpackInto(section, cells);
   for (const i of indices) cells[i] = 0;
   const palette: number[] = [],
     lookup = new Map<number, number>();
@@ -106,6 +110,12 @@ function replaceCells(section: SourceSubchunk, indices: number[]): SourceSubchun
       words[Math.floor(i / per)] |= lookup.get(cells[i])! << ((i % per) * bits);
   return { ...section, palette: new Uint32Array(palette), words, bits };
 }
+function brickBuffers({ models }: Pick<PreparationCatalog, "models">) {
+  const modelTags = new Uint32Array(models.length);
+  for (let id = 0; id < models.length; id++) modelTags[id] = models[id].kind <= 1 ? id : MIXED;
+  return { modelTags, cellMasks: new Uint32Array(128), tags: new Uint32Array(64) };
+}
+
 /** 把子区块分成 64 个 4×4×4 小块，供着色器用位运算跳过空格。
  * 占用指非空气或带有附加片段；小块内全是同一完整立方体时记下其编号，射线可以整块穿过同一介质。
  * 小块和格子都按 XZY 顺序编号：小块 ((x>>2)*4+(z>>2))*4+(y>>2)，块内 ((x&3)*4+(z&3))*4+(y&3)。
@@ -114,22 +124,25 @@ export function describeBricks(
   cells: Uint32Array,
   parts: Map<number, number[]> | undefined,
   catalog: Pick<PreparationCatalog, "models">,
+  buffers = brickBuffers(catalog),
 ) {
-  const cellMasks = new Uint32Array(128),
-    tags = new Uint32Array(64),
-    brickMask = [0, 0];
+  const { modelTags, cellMasks, tags } = buffers;
+  const brickMask = [0, 0];
   for (let b = 0; b < 64; b++) {
     const bx = (b >> 4) * 4,
       bz = ((b >> 2) & 3) * 4,
       by = (b & 3) * 4;
-    let tag = -1;
-    for (let c = 0; c < 64; c++) {
-      const i = ((bx + (c >> 4)) << 8) | ((bz + ((c >> 2) & 3)) << 4) | (by + (c & 3)),
-        id = cells[i],
-        attached = parts?.has(i);
-      if (id !== 0 || attached) cellMasks[b * 2 + (c >> 5)] |= 1 << (c & 31);
-      const value = !attached && catalog.models[id].kind <= 1 ? id : MIXED;
-      tag = tag === -1 || tag === value ? value : MIXED;
+    let tag = modelTags[cells[cellIndex(bx, by, bz)]];
+    for (let half = 0; half < 2; half++) {
+      let mask = 0;
+      for (let bit = 0; bit < 32; bit++) {
+        const c = half * 32 + bit;
+        const i = cellIndex(bx + (c >> 4), by + (c & 3), bz + ((c >> 2) & 3));
+        const id = cells[i], attached = parts?.has(i);
+        if (id !== 0 || attached) mask |= 1 << bit;
+        if (attached || modelTags[id] !== tag) tag = MIXED;
+      }
+      cellMasks[b * 2 + half] = mask;
     }
     tags[b] = tag;
     if (tag !== 0) brickMask[b >> 5] |= 1 << (b & 31);
@@ -156,6 +169,8 @@ export function prepareRegion({
   const started = performance.now(),
     source = regions.get(regionKey(x, z));
   if (!source) throw Error("缺少源 r2region " + regionKey(x, z));
+  // 解包、替换和小块分类顺序使用这组临时数组。区域池在 append 时复制结果。
+  const cells = new Uint32Array(4096);
   const sections = new Map<string, SourceSubchunk>(),
     fragments = new Map<string, Map<number, number[]>>(),
     replacements = new Map<string, number[]>();
@@ -189,7 +204,7 @@ export function prepareRegion({
         const section = raw;
         if (!section.palette.some((id) => catalog.models[id].fragments?.length))
           continue;
-        const cells = unpack(section);
+        unpackInto(section, cells);
         for (let i = 0; i < 4096; i++)
           for (const part of catalog.models[cells[i]].fragments || []) {
             const owner = [
@@ -241,9 +256,10 @@ export function prepareRegion({
       fragmentReferences: 0,
       unknown: source.unknown,
     };
+  const buffers = sections.size ? brickBuffers(catalog) : undefined;
   for (const [key, original] of sections) {
     const section = replacements.has(key)
-        ? replaceCells(original, replacements.get(key)!)
+        ? replaceCells(original, replacements.get(key)!, cells)
         : original,
       parts = fragments.get(key);
     stats.sections++;
@@ -252,8 +268,8 @@ export function prepareRegion({
         position[0] -
         x * 8 +
         8 * (position[1] + 4 + 32 * (position[2] - z * 8));
-    const cells = unpack(section),
-      bricks = describeBricks(cells, parts, catalog);
+    unpackInto(section, cells);
+    const bricks = describeBricks(cells, parts, catalog, buffers);
     if (bricks.uniform !== MIXED) {
       headers.push(index, 0, 0, 0, 0, 0, bricks.uniform);
       continue;

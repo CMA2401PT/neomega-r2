@@ -45,6 +45,25 @@ function cell(region, sectionIndex, index) {
       : [],
   };
 }
+test("相邻子区块复用临时数组时，保留各自的占用掩码并忽略压缩字的填充位", () => {
+  const full = { position: [0, -4, 0], bits: 0, palette: Uint32Array.of(3), words: new Uint32Array() };
+  // 每个字装六个 5 位索引，高两位是填充。只有末格引用第 17 号调色板项。
+  const palette = new Uint32Array(18);
+  palette[17] = 1;
+  const words = new Uint32Array(Math.ceil(4096 / 6)).fill(0xc0000000);
+  words[words.length - 1] |= 17 << ((4095 % 6) * 5);
+  const sparse = { position: [1, -4, 0], bits: 5, palette, words };
+  const region = prepareRegion({
+    x: 0, z: 0, catalog, regions: new Map([["0/0", { sections: [full, sparse], unknown: 0 }]]),
+  });
+  const fullAux = region.headers[1], sparseAux = region.headers[8];
+  assert.ok(region.words.subarray(fullAux, fullAux + 128).every(mask => mask === 0xffffffff));
+  assert.ok(region.words.subarray(sparseAux, sparseAux + 127).every(mask => mask === 0));
+  assert.equal(region.words[sparseAux + 127], 0x80000000);
+  assert.deepEqual([...region.headers.slice(11, 13)], [0, 0x80000000]);
+  assert.equal(cell(region, 1, 4095).model, 1);
+});
+
 test("静态预裁片不受近景范围影响，跨区域共存，来源卸载后不残留", () => {
   const owner = {
     sections: [raw([7, 0, 0], [(15 << 8) | (3 << 4) | 2])],
