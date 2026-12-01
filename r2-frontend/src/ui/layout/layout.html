@@ -126,8 +126,14 @@
       <span id="startup-elapsed">首次启动可能需要较长时间，请稍候</span>
     </section>
     <aside id="toolbar" class="panel">
-      <div class="brand">neOmega <b>R2</b></div>
-      <div class="tools renderer-row">
+      <div class="tools toolbar-heading">
+        <span class="brand">neOmega <b>R2</b></span>
+        <button id="eye" class="icon-button" title="隐藏 HUD" aria-label="隐藏 HUD">
+          <svg><use href="#i-eye" /></svg>
+        </button>
+      </div>
+      <hr class="toolbar-divider" />
+      <div class="tools">
         <div class="tier-selector" role="group" aria-label="预览渲染器">
           <button class="icon-button tier" data-tier="voxel" title="体素渲染器：纯色方块，最省性能" aria-label="体素渲染器" aria-pressed="false">
             <svg><use href="#i-voxel" /></svg>
@@ -139,8 +145,12 @@
             <svg><use href="#i-shading" /></svg>
           </button>
         </div>
-        <button id="eye" class="icon-button" title="隐藏 HUD" aria-label="隐藏 HUD">
-          <svg><use href="#i-eye" /></svg>
+        <button id="projection" class="icon-button" title="正交视图" aria-label="正交视图" aria-pressed="false">
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <path class="ortho-outline" d="M3 19V4.5h18V19" />
+            <path class="perspective-outline" d="m3 19 5-11h8l5 11" />
+            <path d="M3 19h18" />
+          </svg>
         </button>
       </div>
       <div class="tools">
@@ -169,7 +179,7 @@
       </div>
       <output id="photo-progress" hidden></output>
     </aside>
-    <aside id="map-help" class="panel" hidden>
+    <aside id="map-help" class="panel chrome" hidden>
       <p data-input="mouse">
         左键平移 · 右键旋转 / 俯仰 · 滚轮围绕光标缩放 · 单击选点 · Esc 关闭
       </p>
@@ -239,6 +249,8 @@
             >光影渲染器
           </dt>
           <dd>加入阴影、远景雾和水面反射，适合观察光照或取景。</dd>
+          <dt>正交视图</dt>
+          <dd>在普通视图中切换透视和正交，保留相机的位置和朝向。小地图及全景导出固定使用正交投影。</dd>
           <dt>
             <svg aria-hidden="true"><use href="#i-eye" /></svg>隐藏
             HUD
@@ -473,20 +485,18 @@
         <slot name="actions"></slot>
       </div>
     </footer>
-    <footer id="map-hud" class="dock panel" hidden>
-      <output id="map-selection">单击方块选点</output><i class="divider"></i
-      ><label class="zoom"
-        ><svg><use href="#i-minus" /></svg
-        ><input
-          id="map-zoom"
-          type="range"
-          min="3"
-          max="16"
-          step="0.01"
-          aria-label="地图跨度" /><svg><use href="#i-plus" /></svg></label
-      ><i class="divider"></i><button id="map-jump" disabled>跳转</button>
+    <footer id="map-hud" class="dock panel chrome" hidden>
+      <output id="map-selection">单击方块选点</output>
+      <button id="map-jump" disabled>跳转</button>
+      <i class="divider" aria-hidden="true"></i>
+      <label class="zoom">
+        <svg><use href="#i-minus" /></svg>
+        <input id="map-zoom" type="range" min="3" max="16" step="0.01" aria-label="地图跨度" />
+        <svg><use href="#i-plus" /></svg>
+      </label>
+      <i class="divider" aria-hidden="true"></i>
+      <button id="map-panorama" aria-haspopup="dialog">导出全景</button>
     </footer>
-    <button id="map-panorama" class="panel" aria-haspopup="dialog">导出全景</button>
     <dialog id="panorama-dialog" class="panel dialog" aria-labelledby="panorama-title">
       <form id="panorama-form">
         <header class="dialog-header"><h2 id="panorama-title">导出全景</h2></header>

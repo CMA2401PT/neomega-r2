@@ -89,6 +89,27 @@ export function createView({ renderer, camera, settings, startup: externalStartu
   let displayedCamera: Camera | undefined;
   let displayedAspect = 1;
 
+  const projection = element<HTMLButtonElement>("projection");
+  let orthoSpan = camera.ortho ?? 32;
+  function syncProjection() {
+    const active = map.open || camera.ortho !== undefined;
+    const pressed = String(active);
+    if (projection.getAttribute("aria-pressed") !== pressed) projection.setAttribute("aria-pressed", pressed);
+    const locked = map.open || !!photo || photoWaiting || stopped;
+    if (projection.disabled !== locked) projection.disabled = locked;
+    const title = map.open ? "小地图使用正交视图" : active ? "切换到透视视图" : "切换到正交视图";
+    if (projection.title !== title) projection.title = title;
+  }
+  projection.onclick = () => {
+    if (map.open || photo || photoWaiting || stopped) return;
+    if (camera.ortho === undefined) camera.ortho = orthoSpan;
+    else {
+      orthoSpan = camera.ortho;
+      delete camera.ortho;
+    }
+    syncProjection();
+  };
+
   function frameSize(scale: number, pixelLimit = Infinity) {
     const factor = Math.min(
       scale,
@@ -317,6 +338,7 @@ export function createView({ renderer, camera, settings, startup: externalStartu
     inspector.setWorld(world && "session" in world ? world : null);
     const session = world && "session" in world ? world.session : world;
     activeSession = session;
+    syncProjection();
     if (stopped || panorama.running) return;
     try {
       drawFrame(now, session, options);
