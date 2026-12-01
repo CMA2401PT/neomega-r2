@@ -12,7 +12,7 @@ import { cameraBasis, cameraRay, cameraSpan } from "./camera.ts";
 import { hasVisibleAnimation } from "./animation.ts";
 import { loadTextureSet, type TextureSet } from "./textures.ts";
 import { GPUWorld, materialTextures, objectTextures } from "./resources.ts";
-import { mod, SIZE } from "./region-directory.ts";
+import { MAX_REGION_POOL_WORDS, mod, SIZE } from "./region-directory.ts";
 import { displayPipelines, frameFilm, group, readTexture, vertex } from "./film.ts";
 
 declare const R2_SHADERS: Record<string, string> | undefined;
@@ -60,7 +60,7 @@ export async function createRenderer(
         : "当前页面无法使用 WebGPU。请使用支持 WebGPU 的浏览器，并通过 HTTPS、localhost 或本地导出文件打开。",
     );
   const poolLimit = Math.min(
-    256 * 1024 * 1024,
+    MAX_REGION_POOL_WORDS * Uint32Array.BYTES_PER_ELEMENT,
     adapter.limits.maxStorageBufferBindingSize,
     adapter.limits.maxBufferSize,
   );

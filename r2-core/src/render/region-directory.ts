@@ -1,6 +1,9 @@
 import { WordAllocator, type WordBlock } from "./allocator.ts";
 import type { PreparedR2Region, RegionStatistics } from "../contracts.ts";
 
+// section 目录用低 27 位记录索引流的起始字地址，每个字占 4 字节。
+export const MAX_REGION_POOL_WORDS = 2 ** 27;
+
 interface InstalledRegion {
   block: WordBlock;
   stats: RegionStatistics;
@@ -22,7 +25,7 @@ export abstract class RegionDirectory {
   sections: Uint32Array;
   levels: Array<{ size: number[]; data: Uint32Array }>;
   textureBytes: number;
-  constructor({ capacityWords = 64 * 1024 * 1024 }: { capacityWords?: number } = {}) {
+  constructor({ capacityWords = MAX_REGION_POOL_WORDS }: { capacityWords?: number } = {}) {
     this.origin = [0, -64, 0];
     this.size = [1536, 512, 1536];
     this.regions = new Map();
