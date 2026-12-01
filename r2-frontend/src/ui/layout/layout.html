@@ -511,6 +511,17 @@
           </fieldset>
           <p id="panorama-range" class="hint"></p>
           <p id="panorama-sampling" class="hint"></p>
+          <section id="panorama-estimate" hidden aria-labelledby="panorama-time">
+            <strong id="panorama-time"></strong>
+            <dl>
+              <dt>加载地形</dt><dd id="panorama-load-time"></dd>
+              <dt>绘制画面</dt><dd id="panorama-draw-time"></dd>
+              <dt>拼接及生成 PNG</dt><dd id="panorama-png-time"></dd>
+            </dl>
+            <details class="hint"><summary>估算依据</summary>
+              参考一次光影导出：108 块、约 2500 万像素、每像素采样 16 次。加载用时约 19 秒，绘制约 61 秒，拼接及生成 PNG 约 2 秒。三项分别按分块数、绘制像素数乘采样次数、成图像素数折算。设备、地形缓存和光影设置都会影响实际用时。
+            </details>
+          </section>
         </div>
         <footer class="dialog-footer">
           <output id="panorama-status" role="status"></output>

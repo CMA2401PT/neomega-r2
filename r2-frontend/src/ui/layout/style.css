@@ -1119,3 +1119,17 @@ body:not(.map-open) #map-help {
   border: 0;
 }
 #panorama-fields input { width: 100%; }
+#panorama-estimate {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  font-size: 13px;
+}
+#panorama-estimate dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 12px;
+  margin: 7px 0;
+  font-size: 12px;
+}
+#panorama-estimate dd { margin: 0; color: var(--muted); }
+#panorama-estimate summary { cursor: pointer; }

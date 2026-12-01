@@ -1,4 +1,4 @@
-import { exportPanorama, panoramaSize, type ChunkBounds } from "neomega-r2-core/extra-utils/large-view";
+import { exportPanorama, panoramaLayout, panoramaSize, type ChunkBounds } from "neomega-r2-core/extra-utils/large-view";
 import type { Camera, WorldSession } from "neomega-r2-core";
 import type { FullscreenMap } from "./map.ts";
 import { element } from "../layout/dom.ts";
@@ -11,6 +11,29 @@ interface Snapshot extends MapOptions {
   pixelsPerBlock: number;
 }
 
+const pixels = new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 0 });
+
+function duration(seconds: number) {
+  if (seconds < 1) return "不足 1 秒";
+  if (seconds < 90) return `${Math.round(seconds)} 秒`;
+  if (seconds < 3600) return `${Math.round(seconds / 6) / 10} 分钟`;
+  return `${Math.round(seconds / 360) / 10} 小时`;
+}
+
+function showEstimate(tiles: number, renderPixels: number, samples: number, outputPixels: number) {
+  // 同一次光影导出的整数基准。地形以分块数近似，无法预知用户设备和各窗口的缓存命中。
+  const load = Math.max(1, 19 * tiles / 108);
+  const draw = 61 * (renderPixels / 25_000_000) * (samples / 16);
+  const png = 2 * outputPixels / 25_000_000;
+  const total = load + draw + png;
+  const loadPercent = Math.round(100 * load / total);
+  const drawPercent = Math.round(100 * draw / total);
+  element("panorama-time").textContent = `预计用时约 ${duration(total)}`;
+  element("panorama-load-time").textContent = `${duration(load)}（${loadPercent}%） · ${tiles} 块`;
+  element("panorama-draw-time").textContent = `${duration(draw)}（${drawPercent}%） · ${pixels.format(renderPixels)}像素 × ${samples} 次采样`;
+  element("panorama-png-time").textContent = `${duration(png)}（${100 - loadPercent - drawPercent}%） · ${pixels.format(outputPixels)}像素`;
+}
+
 /** 模态框打开时固定取景与布光，运行中暂停交互绘制；所有退出路径都归还会话。 */
 export function bindPanorama(map: FullscreenMap, snapshot: () => Snapshot | null, resume: () => void) {
   const dialog = element<HTMLDialogElement>("panorama-dialog");
@@ -19,6 +42,7 @@ export function bindPanorama(map: FullscreenMap, snapshot: () => Snapshot | null
   const save = element<HTMLButtonElement>("panorama-save");
   const status = element<HTMLOutputElement>("panorama-status");
   const range = element("panorama-range");
+  const estimate = element("panorama-estimate");
   const input = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
   let state: (Snapshot & { camera: Camera; planeY: number }) | null = null;
   let job: AbortController | null = null;
@@ -39,10 +63,15 @@ export function bindPanorama(map: FullscreenMap, snapshot: () => Snapshot | null
     try {
       const { bounds, pixelsPerBlock } = values();
       const { width, height } = panoramaSize(state.camera, bounds, pixelsPerBlock);
+      const { total, outputWidth, outputHeight } = panoramaLayout(width, height, pixelsPerBlock, state.outputScale, state.session.renderer.maxTextureSize);
+      const samples = state.tier === "accumulation" ? state.samples : state.supersample ** 2;
+      showEstimate(total, width * height, samples, outputWidth * outputHeight);
+      estimate.hidden = false;
       range.textContent = `实际方块范围（${bounds.x1 * 16}, ${bounds.z1 * 16}）至（${bounds.x2 * 16 + 15}, ${bounds.z2 * 16 + 15}）`;
-      status.textContent = `${width * state.outputScale} × ${height * state.outputScale} 像素`;
+      status.textContent = `${outputWidth} × ${outputHeight} 像素`;
       save.disabled = false;
     } catch (e) {
+      estimate.hidden = true;
       range.textContent = "";
       status.textContent = e instanceof Error ? e.message : String(e);
       save.disabled = true;
@@ -65,8 +94,7 @@ export function bindPanorama(map: FullscreenMap, snapshot: () => Snapshot | null
     }
     input("density").value = String(options.pixelsPerBlock);
     const grid = options.supersample;
-    const samples = options.tier === "accumulation" ? options.samples : grid * grid;
-    element("panorama-sampling").textContent = `沿用「设置 → 输出 → 导出当前画面」的超采样（${grid}×${grid}）。本次每个像素采样 ${samples} 次。`;
+    element("panorama-sampling").textContent = `沿用「设置 → 输出 → 导出当前画面」的超采样（${grid}×${grid}）。`;
     fields.disabled = false;
     measure();
     dialog.showModal();

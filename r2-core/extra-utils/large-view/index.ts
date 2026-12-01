@@ -15,6 +15,20 @@ export function panoramaSize(camera: Camera, bounds: ChunkBounds, pixelsPerBlock
   return { width: Math.max(1, extent(right)), height: Math.max(1, extent(up)) };
 }
 
+/** PNG 分带与 GPU 分块的尺寸约束，估算和实际导出使用同一份规划。 */
+export function panoramaLayout(width: number, height: number, pixelsPerBlock: number, outputScale: 1 | 2, maxTextureSize: number) {
+  const outputWidth = width * outputScale, outputHeight = height * outputScale;
+  const stride = outputWidth * 4 + 1; // 每行第一个字节是 PNG 的无过滤标记。
+  if (stride > 0x7fffffff || outputHeight > 0x7fffffff) throw Error("所选范围超过 PNG 行缓冲或高度上限");
+  const gpuLimit = Math.floor(maxTextureSize / outputScale);
+  // 泛光最粗一层每纹素占 128 个采样像素。留重叠区，核心区按公共像素网格裁回。
+  const margin = Math.min(256, Math.floor(96 * pixelsPerBlock), Math.floor(gpuLimit / 4));
+  const tileWidth = Math.max(1, Math.min(512, Math.floor(256 * pixelsPerBlock), gpuLimit - 2 * margin));
+  const tileHeight = Math.min(tileWidth, Math.max(1, Math.floor((32 * 1024 ** 2) / (stride * outputScale))));
+  const total = Math.ceil(width / tileWidth) * Math.ceil(height / tileHeight);
+  return { outputWidth, outputHeight, stride, margin, tileWidth, tileHeight, total };
+}
+
 interface ExportOptions {
   camera: Camera;
   bounds: ChunkBounds;
@@ -39,21 +53,14 @@ interface ExportOptions {
 export async function exportPanorama(session: WorldSession, options: ExportOptions): Promise<Blob> {
   const { bounds, camera, planeY, pixelsPerBlock, tier, signal, outputScale } = options;
   const { width, height } = panoramaSize(camera, bounds, pixelsPerBlock);
-  const outputWidth = width * outputScale, outputHeight = height * outputScale;
-  const stride = outputWidth * 4 + 1; // 每行第一个字节是 PNG 的无过滤标记。
-  if (stride > 0x7fffffff || outputHeight > 0x7fffffff) throw Error("所选范围超过 PNG 行缓冲或高度上限");
+  const { outputWidth, outputHeight, stride, margin, tileWidth, tileHeight, total } =
+    panoramaLayout(width, height, pixelsPerBlock, outputScale, session.renderer.maxTextureSize);
   const renderer = session.renderer;
   const { right, up, forward } = cameraBasis(camera);
   // 将相机的上轴沿主射线投到参考面，得到每世界单位的水平位移。
   const groundUp = up.map((v, i) => v - forward[i] * up[1] / forward[1]);
   const center = [(bounds.x1 + bounds.x2 + 1) * 8, planeY, (bounds.z1 + bounds.z2 + 1) * 8];
   const eyeTravel = (camera.position[1] - planeY) / -forward[1];
-  const gpuLimit = Math.floor(renderer.maxTextureSize / outputScale);
-  // 泛光最粗一层每纹素占 128 个采样像素。留重叠区，核心区按公共像素网格裁回。
-  const margin = Math.min(256, Math.floor(96 * pixelsPerBlock), Math.floor(gpuLimit / 4));
-  const tileWidth = Math.max(1, Math.min(512, Math.floor(256 * pixelsPerBlock), gpuLimit - 2 * margin));
-  const tileHeight = Math.min(tileWidth, Math.max(1, Math.floor((32 * 1024 ** 2) / (stride * outputScale))));
-  const total = Math.ceil(width / tileWidth) * Math.ceil(height / tileHeight);
   signal.throwIfAborted();
   renderer.cancelAccumulation();
   await renderer.frameDone;
