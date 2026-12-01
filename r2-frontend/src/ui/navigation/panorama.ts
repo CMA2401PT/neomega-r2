@@ -64,6 +64,9 @@ export function bindPanorama(map: FullscreenMap, snapshot: () => Snapshot | null
       input(key + "2").value = String(Math.ceil(Math.max(...coords)) - 1);
     }
     input("density").value = String(options.pixelsPerBlock);
+    const grid = options.supersample;
+    const samples = options.tier === "accumulation" ? options.samples : grid * grid;
+    element("panorama-sampling").textContent = `沿用「设置 → 输出 → 导出当前画面」的超采样（${grid}×${grid}）。本次每个像素采样 ${samples} 次。`;
     fields.disabled = false;
     measure();
     dialog.showModal();

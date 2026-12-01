@@ -510,6 +510,7 @@
             <label class="field">每格像素数<input name="density" type="number" step="any" required></label>
           </fieldset>
           <p id="panorama-range" class="hint"></p>
+          <p id="panorama-sampling" class="hint"></p>
         </div>
         <footer class="dialog-footer">
           <output id="panorama-status" role="status"></output>
@@ -648,7 +649,7 @@
               <option value="2">2×2</option>
               <option value="4">4×4</option>
             </select></label>
-          <p class="hint">用当前预览渲染器重绘。超采样在每个像素内多次取样，平滑方块轮廓。4×4 采满 16 轮后自动保存。</p>
+          <p class="hint">超采样也用于小地图全景导出。4×4 会为每个像素采样 16 次，让方块轮廓更平滑，也会增加绘制时间。</p>
           <h3><svg><use href="#i-camera" /></svg>拍照</h3>
           <label class="setting">输出尺寸<select id="photo-scale" aria-label="拍照输出尺寸">
               <option value="1">窗口尺寸 1×</option>
