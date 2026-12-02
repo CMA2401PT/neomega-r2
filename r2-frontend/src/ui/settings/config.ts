@@ -3,6 +3,7 @@ import { appearanceDefaults as defaults, type Appearance } from "./appearance.ts
 import { windowResolution, type ViewSettings } from "./settings.ts";
 import { choice, ConfigRegistry, objectValue, range, toggle } from "./registry.ts";
 
+export const maxTerrainCacheMiB = 4096;
 export const configFormat = "neomega-r2-frontend-config";
 export type ConfigProfile = "viewer" | "embedded" | "snapshot";
 type Display = Required<Omit<ViewSettings, "appearance" | "textureSize">>;
@@ -60,8 +61,8 @@ export function frontendConfig(profile: ConfigProfile = "viewer", hasMaterialCon
     photoSupersample: choice("拍照超采样边长", 1, [1, 2, 4]),
     exportScale: choice("导出当前画面尺寸倍率", 1, [1, 2, 3, 4]),
     exportSupersample: choice("导出超采样边长", 1, [1, 2, 4], "全景也使用此值，总采样数为其平方。"),
-    rawTerrainCacheMiB: range("原始地形缓存（MiB）", terrainCacheDefaultsMiB.raw, 0, 4096, true, "R2Link 重访区域时可复用已接收的数据。0 关闭，按需占用内存。"),
-    preparedTerrainCacheMiB: range("已准备地形缓存（MiB）", terrainCacheDefaultsMiB.prepared, 0, 4096, true, "重访区域时可复用已构建的静态地形。0 关闭，按需占用内存。"),
+    rawTerrainCacheMiB: range("原始地形缓存（MiB）", terrainCacheDefaultsMiB.raw, 0, maxTerrainCacheMiB, true, "R2Link 重访区域时可复用已接收的数据。0 关闭，按需占用内存。"),
+    preparedTerrainCacheMiB: range("已准备地形缓存（MiB）", terrainCacheDefaultsMiB.prepared, 0, maxTerrainCacheMiB, true, "重访区域时可复用已构建的静态地形。0 关闭，按需占用内存。"),
     debug: choice("求交显示", 0, [0, 1, 2, 3], "依次为正常、热力图、路径、深度。"),
     hierarchy: toggle("空域与均匀立方体跳跃", true, "允许射线跳过连续空域和均匀立方体。"),
     fragments: toggle("跨格片段", true, "绘制模型伸入相邻格子的部分。"),

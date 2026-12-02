@@ -511,6 +511,11 @@
           </fieldset>
           <p id="panorama-range" class="hint"></p>
           <p id="panorama-sampling" class="hint"></p>
+          <fieldset id="panorama-cache" aria-label="地形缓存" aria-describedby="panorama-cache-hint">
+            <label class="field">原始地形缓存（MiB）<input name="rawTerrainCacheMiB" type="number" min="0" step="1" required></label>
+            <label class="field">已准备地形缓存（MiB）<input name="preparedTerrainCacheMiB" type="number" min="0" step="1" required></label>
+          </fieldset>
+          <p id="panorama-cache-hint" class="hint">导出大地图时，建议将原始地形缓存设为 2048 MiB，已准备地形缓存设为 4096 MiB。开始导出时保存，后续浏览和导出共用。</p>
           <section id="panorama-estimate" hidden aria-labelledby="panorama-time">
             <strong id="panorama-time"></strong>
             <dl>

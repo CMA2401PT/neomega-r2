@@ -1,6 +1,7 @@
 import { exportPanorama, panoramaLayout, panoramaSize, type ChunkBounds } from "neomega-r2-core/extra-utils/large-view";
 import type { Camera, WorldSession } from "neomega-r2-core";
 import type { FullscreenMap } from "./map.ts";
+import { maxTerrainCacheMiB } from "../settings/config.ts";
 import { element } from "../layout/dom.ts";
 
 type ExportOptions = Parameters<typeof exportPanorama>[1];
@@ -9,6 +10,11 @@ interface Snapshot extends MapOptions {
   session: WorldSession;
   name: string;
   pixelsPerBlock: number;
+  terrainCache: {
+    rawMiB: number;
+    preparedMiB: number;
+    apply(rawMiB: number, preparedMiB: number): void;
+  };
 }
 
 const pixels = new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 0 });
@@ -39,11 +45,14 @@ export function bindPanorama(map: FullscreenMap, snapshot: () => Snapshot | null
   const dialog = element<HTMLDialogElement>("panorama-dialog");
   const form = element<HTMLFormElement>("panorama-form");
   const fields = element<HTMLFieldSetElement>("panorama-fields");
+  const cacheFields = element<HTMLFieldSetElement>("panorama-cache");
   const save = element<HTMLButtonElement>("panorama-save");
   const status = element<HTMLOutputElement>("panorama-status");
   const range = element("panorama-range");
   const estimate = element("panorama-estimate");
   const input = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
+  const rawCache = input("rawTerrainCacheMiB"), preparedCache = input("preparedTerrainCacheMiB");
+  rawCache.max = preparedCache.max = String(maxTerrainCacheMiB);
   let state: (Snapshot & { camera: Camera; planeY: number }) | null = null;
   let job: AbortController | null = null;
 
@@ -69,7 +78,8 @@ export function bindPanorama(map: FullscreenMap, snapshot: () => Snapshot | null
       estimate.hidden = false;
       range.textContent = `实际方块范围（${bounds.x1 * 16}, ${bounds.z1 * 16}）至（${bounds.x2 * 16 + 15}, ${bounds.z2 * 16 + 15}）`;
       status.textContent = `${outputWidth} × ${outputHeight} 像素`;
-      save.disabled = false;
+      save.disabled = !rawCache.validity.valid || !preparedCache.validity.valid;
+      if (save.disabled) status.textContent = `缓存预算须为 0 至 ${maxTerrainCacheMiB} 的整数（MiB）`;
     } catch (e) {
       estimate.hidden = true;
       range.textContent = "";
@@ -95,7 +105,9 @@ export function bindPanorama(map: FullscreenMap, snapshot: () => Snapshot | null
     input("density").value = String(options.pixelsPerBlock);
     const grid = options.supersample;
     element("panorama-sampling").textContent = `沿用「设置 → 输出 → 导出当前画面」的超采样（${grid}×${grid}）。`;
-    fields.disabled = false;
+    rawCache.valueAsNumber = options.terrainCache.rawMiB;
+    preparedCache.valueAsNumber = options.terrainCache.preparedMiB;
+    fields.disabled = cacheFields.disabled = false;
     measure();
     dialog.showModal();
   };
@@ -104,12 +116,14 @@ export function bindPanorama(map: FullscreenMap, snapshot: () => Snapshot | null
   dialog.oncancel = event => { event.preventDefault(); close(); };
   form.onsubmit = async event => {
     event.preventDefault();
-    if (!state || job) return;
-    const options = state, controller = new AbortController();
+    if (!state || job || !form.reportValidity()) return;
+    const { terrainCache, ...options } = state;
+    const controller = new AbortController();
     job = controller;
-    fields.disabled = save.disabled = true;
+    fields.disabled = cacheFields.disabled = save.disabled = true;
     status.textContent = "准备渲染…";
     try {
+      terrainCache.apply(rawCache.valueAsNumber, preparedCache.valueAsNumber);
       const png = await exportPanorama(options.session, {
         ...options, ...values(), signal: controller.signal,
         progress(done, total) {
@@ -127,7 +141,7 @@ export function bindPanorama(map: FullscreenMap, snapshot: () => Snapshot | null
       if (!controller.signal.aborted) status.textContent = e instanceof Error ? e.message : String(e);
     } finally {
       job = null;
-      fields.disabled = save.disabled = false;
+      fields.disabled = cacheFields.disabled = save.disabled = false;
       resume();
     }
   };

@@ -1116,14 +1116,14 @@ body:not(.map-open) #map-help {
 
 #block-entity-text { white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; user-select: text; }
 
-#panorama-fields {
+#panorama-form fieldset {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px 16px;
   padding: 0;
   border: 0;
 }
-#panorama-fields input { width: 100%; }
+#panorama-form fieldset input { width: 100%; }
 #panorama-estimate {
   border-top: 1px solid var(--line);
   padding-top: 10px;

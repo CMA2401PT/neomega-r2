@@ -153,6 +153,17 @@ export function createView({ renderer, camera, settings, configProfile, setTextu
       saveSuperResolution2x: settings.saveSuperResolution2x };
     const supersample = settings.exportSupersample;
     return {
+      terrainCache: {
+        rawMiB: settings.rawTerrainCacheMiB!,
+        preparedMiB: settings.preparedTerrainCacheMiB!,
+        apply(rawMiB, preparedMiB) {
+          if (settings.rawTerrainCacheMiB === rawMiB && settings.preparedTerrainCacheMiB === preparedMiB) return;
+          settings.rawTerrainCacheMiB = rawMiB;
+          settings.preparedTerrainCacheMiB = preparedMiB;
+          applyCacheBudgets();
+          onSettings?.();
+        },
+      },
       session: activeSession, name: world.name || "地图", farRadius: settings.farRadius,
       nearRadius: settings.nearRadius, nearPosition: [...camera.position],
       pixelsPerBlock: frameSize(Number(settings.resolution)).height / span,
