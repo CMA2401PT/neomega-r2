@@ -199,3 +199,26 @@ test("候用区域持续接收更新，重连按哈希校验，缺失的确认�
   assert.deepEqual(values, [1, 2, 2]);
   source.close();
 });
+
+test("关闭原始缓存时释放候用订阅，活动区域仍能接收数据", async () => {
+  const source = r2linkSource("ws://test", { WebSocket: FakeSocket });
+  const socket = FakeSocket.all.at(-1), pos = { x: 1, z: 2 };
+  socket.open();
+  socket.reply({ type: "welcome", protocol: "r2link", version: 4, scene: { name: "test" } });
+  await source.welcome;
+  const { log, sink } = sinkLog();
+  source.open(sink);
+  source.want(want([pos]));
+  socket.reply({ type: "region", ...pos, hash: "a" });
+  source.want(want([], [pos]));
+  assert.deepEqual(socket.sent.at(-1).header.regions.remove, []);
+  source.setRegionCacheBudget(0);
+  assert.deepEqual(socket.sent.at(-1).header.regions.remove, [pos]);
+  source.want(want([pos]));
+  assert.deepEqual(socket.sent.at(-1).header.regions.add, [pos]);
+  socket.reply({ type: "region", ...pos, hash: "b" });
+  assert.equal(log.length, 2);
+  source.want(want([], [pos]));
+  assert.deepEqual(socket.sent.at(-1).header.regions.remove, [pos]);
+  source.close();
+});

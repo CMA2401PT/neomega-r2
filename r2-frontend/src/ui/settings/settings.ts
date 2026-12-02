@@ -5,6 +5,12 @@ import type { Appearance } from "./appearance.ts";
 export interface ViewSettings {
   /** 旧设置首次打开面板时沿用默认镜头与昼夜光照。 */
   appearance?: Appearance;
+  rawTerrainCacheMiB?: number;
+  preparedTerrainCacheMiB?: number;
+  textureSize?: number;
+  debug?: number;
+  hierarchy?: boolean;
+  fragments?: boolean;
   nearRadius: number;
   farRadius: number;
   resolution: string;
@@ -22,6 +28,12 @@ export interface ViewSettings {
   photoSupersample: number;
   exportScale: number;
   exportSupersample: number;
+}
+
+/** 沿用保存的倍率。旧版用 native 表示 1×，用 native-N 表示 N×。 */
+export function windowResolution(value: string): string {
+  if (value === "native") return "1";
+  return value.startsWith("native-") ? value.slice(7) : value;
 }
 
 /** 可随参数组保存的显示与操作控件，以同一份映射读写界面和文件。 */

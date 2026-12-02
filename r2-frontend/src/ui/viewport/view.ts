@@ -3,7 +3,9 @@ import type { Camera, RenderOptions, Renderer, Tier, WorldSession } from "neomeg
 import type { CaptureSession } from "neomega-r2-core";
 import { createCompositor } from "../../compositor/compositor.ts";
 import { createViewerLayers } from "./scene-layers.ts";
-import { appearanceDefaults, bindAppearance, lighting } from "../settings/appearance.ts";
+import { frontendConfig } from "../settings/config.ts";
+import { bindConfigFile } from "../settings/config-file.ts";
+import { bindAppearance, lighting } from "../settings/appearance.ts";
 import { drawAxes } from "./axes.ts";
 import { FlightControls } from "../navigation/controls.ts";
 import { element } from "../layout/dom.ts";
@@ -13,7 +15,7 @@ import { createHUD } from "../layout/hud.ts";
 import { bindPanorama } from "../navigation/panorama.ts";
 import { FullscreenMap } from "../navigation/map.ts";
 import { bindMovePad } from "../navigation/movepad.ts";
-import { bindPresets, windowResolution } from "../settings/presets.ts";
+import { bindPresets } from "../settings/presets.ts";
 import { mountRenderDebug } from "./render-debug.ts";
 import { createStartup } from "../layout/startup.ts";
 import type { ViewOptions } from "./types.ts";
@@ -38,7 +40,7 @@ interface PhotoJob {
 export const TIER_NAMES = { voxel: "体素渲染器", basic: "基础渲染器", shading: "光影渲染器", accumulation: "累积渲染器" };
 const DEFAULT_EXPORT_PIXELS = 24e6;
 
-export function createView({ renderer, camera, settings, startup: externalStartup, scene, onSettings, onStats, report = () => { } }: ViewOptions) {
+export function createView({ renderer, camera, settings, configProfile, setTextureSize, startup: externalStartup, scene, onSettings, onStats, report = () => { } }: ViewOptions) {
   const startup = externalStartup ?? createStartup();
   const viewCanvas = element<HTMLCanvasElement>("view");
   const mapCanvas = element<HTMLCanvasElement>("map-overlay");
@@ -65,25 +67,28 @@ export function createView({ renderer, camera, settings, startup: externalStartu
   });
   const events = new AbortController();
   bindMovePad(element("movepad"), controls, events.signal);
-  settings.resolution = windowResolution(settings.resolution);
-  if (settings.superResolution !== "cnn-xs" && settings.superResolution !== "cnn-s") settings.superResolution = "off";
-  settings.saveSuperResolution2x ??= false;
-  settings.accumulationFilter ??= "light";
-  const debugPanel = mountRenderDebug(element("render-debug"), renderer.resetTiming);
+  const registry = frontendConfig(configProfile, !!setTextureSize);
+  Object.assign(settings, registry.restore(settings));
+  const debugPanel = mountRenderDebug(element("render-debug"), () => {
+    Object.assign(settings, debugPanel.drawOptions());
+    renderer.resetTiming();
+    onSettings?.();
+  });
   const renderInfo = element("render-info");
   const hud = createHUD({ settings, jump, changed: refreshSettings });
-  const appearance = settings.appearance = {
-    ...appearanceDefaults,
-    autoSunColor: settings.appearance ? (settings.appearance.autoSunColor ?? true) : appearanceDefaults.autoSunColor,
-    ...settings.appearance,
-  };
+  debugPanel.sync(settings);
+  const appearance = settings.appearance!;
   const { refresh: refreshAppearance, syncAngles } = bindAppearance(appearance, camera, refreshSettings);
-  const releasePresets = bindPresets(settings, appearance, camera, () => {
+  function applySettings() {
+    applyCacheBudgets();
+    debugPanel.sync(settings);
     refreshAppearance();
     syncAngles();
     hud.syncInputs();
     refreshSettings();
-  }, hud.error);
+  }
+  const importConfig = bindConfigFile(registry, settings, camera, applySettings, setTextureSize);
+  const releasePresets = bindPresets(registry, settings, appearance, camera, applySettings, hud.error, importConfig);
   const rate = new FrameRate();
   let currentView: ReturnType<FullscreenMap["frame"]> | null = null;
   let shownTier = settings.tier, last: number | undefined, statusAt = 0;
@@ -135,6 +140,10 @@ export function createView({ renderer, camera, settings, startup: externalStartu
     return { width: Math.max(1, Math.round(innerWidth * factor)), height: Math.max(1, Math.round(innerHeight * factor)) };
   }
   let activeSession: WorldSession | null = null;
+  function applyCacheBudgets() {
+    activeSession?.setPreparedCacheBudget(settings.preparedTerrainCacheMiB! * 1024 ** 2);
+    activeSession?.source.setRegionCacheBudget?.(settings.rawTerrainCacheMiB! * 1024 ** 2);
+  }
   const panorama = bindPanorama(map, () => {
     const span = map.pose.ortho;
     if (!map.open || span === undefined || !activeSession || stopped || photo || photoWaiting) return null;
@@ -354,7 +363,10 @@ export function createView({ renderer, camera, settings, startup: externalStartu
   function frame(now: number, world: ViewerWorld | WorldSession | null, options?: FrameOptions) {
     inspector.setWorld(world && "session" in world ? world : null);
     const session = world && "session" in world ? world.session : world;
-    activeSession = session;
+    if (session !== activeSession) {
+      activeSession = session;
+      applyCacheBudgets();
+    }
     syncProjection();
     if (stopped || panorama.running) return;
     try {

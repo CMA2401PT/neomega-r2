@@ -855,6 +855,11 @@ body[data-sheet="bottom"] {
   margin-top: 8px;
   padding-top: 4px;
 }
+#config-status {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
 #preset-list {
   width: 100%;
   max-width: none;

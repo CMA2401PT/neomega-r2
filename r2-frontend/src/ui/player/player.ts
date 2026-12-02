@@ -7,7 +7,7 @@ import { element, mountLayout } from "../layout/dom.ts";
 import type { Frontend, MountOptions, Scene } from "./types.ts";
 import { materialControls } from "../settings/material-controls.ts";
 import { createStartup } from "../layout/startup.ts";
-import type { ViewSettings } from "../settings/settings.ts";
+import { frontendConfig } from "../settings/config.ts";
 import { createView } from "../viewport/view.ts";
 
 
@@ -25,25 +25,12 @@ export async function start(options: MountOptions): Promise<Frontend> {
     readResource,
     onProgress: ({ label }) => startup.stage(label),
   });
-  const settings: ViewSettings = {
-    nearRadius: 4,
-    farRadius: 8,
-    resolution: "1",
-    speed: 32,
-    tier: "shading",
-    time: 10,
-    timeFlow: false,
-    fog: true,
-    stillAccumulation: false,
-    photoScale: 1,
-    photoSupersample: 1,
-    exportScale: 1,
-    exportSupersample: 1,
-  };
+  const settings = frontendConfig("embedded").readSettings({});
   const camera: Camera = { position: [8, 8, 20], yaw: 0, pitch: -0.35 };
   let scene: Scene = options;
   element<HTMLInputElement>("far-radius").min = "8";
-  const view = createView({ renderer, camera, settings, startup, scene: () => scene });
+  const view = createView({ renderer, camera, settings, startup, configProfile: "embedded",
+    setTextureSize: limit => materials.resize(limit), scene: () => scene });
   let world: ViewerWorld | undefined,
     frame = 0,
     closed = false;
@@ -57,10 +44,11 @@ export async function start(options: MountOptions): Promise<Frontend> {
     changes = result.catch(() => {});
     return result;
   }
-  const materials = materialControls(element("material-controls"), (set) =>
+  const materials = materialControls(element("material-controls"), (set, _input, limit) =>
     changeSceneState(async () => {
       if (world) await world.session.setTextures(set);
       else renderer.setTextures(set);
+      settings.textureSize = limit;
     }),
     { loadRecipe: options.loadRecipe },
   );

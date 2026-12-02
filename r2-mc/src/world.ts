@@ -103,6 +103,7 @@ export function minecraftRenderSource(source: MinecraftSource, onError: (message
     sink.objects(x, z, objects, complete);
   }
   return {
+    setRegionCacheBudget: (bytes: number) => source.setRegionCacheBudget?.(bytes),
     open(next: WorldSink) {
       sink = next;
       source.open({

@@ -1,4 +1,4 @@
-import { ByteCache } from "./byte-cache.ts";
+import { ByteCache, terrainCacheDefaultsMiB } from "./byte-cache.ts";
 import { regionKey } from "../scene/prepare.ts";
 import type { ObjectRegistry } from "../objects/registry.ts";
 import type { TextureSet } from "../render/textures.ts";
@@ -45,6 +45,8 @@ declare const R2_SCENE_WORKER: string;
 /** 世界数据源。会话打开时调用 open，之后用 want 告知需要的区域与近景对象；
  * 数据源为需要的区域调用 sink.region（以及 sink.objects），可以立即、稍后或在内容变化时重复调用。 */
 export interface DataSource<Sink extends WorldSink = WorldSink> {
+  /** 有原始区域缓存的数据源可在运行中调整其字节预算。 */
+  setRegionCacheBudget?(bytes: number): void;
   open: (sink: Sink) => void;
   want(change: WantChange): void;
   close(): void;
@@ -141,7 +143,7 @@ export class WorldSession {
   private entries = new Map<string, Entry>();
   private ready: Array<{ entry: Entry; version: number; result: PreparedR2Region; cacheKey?: string }> = [];
   private preparing: { request: number; entry: Entry; version: number; cacheKey?: string } | null = null;
-  private preparedCache = new ByteCache<PreparedR2Region>(256 * 1024 ** 2);
+  private preparedCache = new ByteCache<PreparedR2Region>(terrainCacheDefaultsMiB.prepared * 1024 ** 2);
   private serial = 0;
   private bytes = 0;
   private uploadMS = 0;
@@ -158,6 +160,10 @@ export class WorldSession {
   private textureChange: TextureChange | null = null;
   /** 对象配方可能要加载图片，各区域的对象依次替换。 */
   private objectQueue: Promise<void> = Promise.resolve();
+
+  setPreparedCacheBudget(bytes: number) {
+    this.preparedCache.resize(bytes);
+  }
 
   constructor(renderer: Renderer, source: DataSource, options: SessionOptions) {
     this.renderer = renderer;
@@ -433,7 +439,7 @@ export class WorldSession {
       (replace && Math.floor(owner[0] / 128) === x && Math.floor(owner[2] / 128) === z)
     );
     // 近景对象含当前会话的可变 GPU 句柄，只复用没有对象引用的静态地形。
-    const cacheKey = !objects.length ? this.preparationKey(best) : undefined;
+    const cacheKey = this.preparedCache.enabled && !objects.length ? this.preparationKey(best) : undefined;
     const cached = cacheKey && this.preparedCache.get(cacheKey);
     if (cached) {
       best.prepared = best.version;

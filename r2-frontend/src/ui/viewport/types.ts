@@ -11,6 +11,8 @@ export interface ViewStats {
 }
 
 export interface ViewOptions {
+  configProfile?: import("../settings/config.ts").ConfigProfile;
+  setTextureSize?(limit: number): Promise<void>;
   renderer: Renderer;
   camera: Camera;
   settings: ViewSettings;

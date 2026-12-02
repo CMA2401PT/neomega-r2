@@ -182,3 +182,21 @@ test("按字节预算淘汰冷区，更新和超大区域都能释放旧条目",
   assert.equal(cache.get("c"), 3);
   cache.clear(); assert.equal(cache.get("c"), undefined);
 });
+
+test("运行中缩小缓存按最近访问顺序逐项淘汰，关闭后可以重新启用", () => {
+  const evicted = [], cache = new ByteCache(3 * 512, key => evicted.push(key));
+  for (const key of ["a", "b", "c"]) cache.set(key, key, 0);
+  cache.get("a");
+  cache.resize(512);
+  assert.deepEqual(evicted, ["b", "c"]);
+  assert.equal(cache.get("a"), "a");
+  assert.throws(() => cache.resize(NaN));
+  cache.resize(0);
+  assert.equal(cache.enabled, false);
+  assert.deepEqual(evicted, ["b", "c", "a"]);
+  cache.set("d", "d", 0);
+  assert.equal(cache.get("d"), undefined);
+  cache.resize(1024);
+  cache.set("d", "d", 0);
+  assert.equal(cache.get("d"), "d");
+});

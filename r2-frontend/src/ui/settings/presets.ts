@@ -1,14 +1,10 @@
 // 参数组在不同世界之间复用同一套画面设置。坐标属于世界，材质资源由宿主管理。
 import type { Camera } from "neomega-r2-core";
+import { configFormat, type frontendConfig } from "./config.ts";
+import { downloadJSON } from "./config-file.ts";
 import { appearanceDefaults, type Appearance } from "./appearance.ts";
 import { element } from "../layout/dom.ts";
-import { settingInputs, type ViewSettings } from "./settings.ts";
-
-/** 沿用保存的倍率。旧版用 native 表示 1×，用 native-N 表示 N×。 */
-export function windowResolution(value: string): string {
-  if (value === "native") return "1";
-  return value.startsWith("native-") ? value.slice(7) : value;
-}
+import { settingInputs, windowResolution, type ViewSettings } from "./settings.ts";
 
 const libraryKey = "neomega-r2-render-presets";
 const format = "neomega-r2-render-preset";
@@ -34,7 +30,7 @@ function capture(name: string, settings: ViewSettings, appearance: Appearance, c
 }
 
 /** 先按界面实际支持的范围校验整份文件，再一起应用；无效文件不会留下半套设置。 */
-function decode(value: unknown): Preset {
+function decode(value: unknown, registry: ReturnType<typeof frontendConfig>): Preset {
   function record(value: unknown): Record<string, unknown> {
     if (!value || typeof value !== "object" || Array.isArray(value)) throw Error("参数组格式不正确");
     return value as Record<string, unknown>;
@@ -50,32 +46,35 @@ function decode(value: unknown): Preset {
   if (!("superResolution" in s) || s.superResolution === "cnn-m") s.superResolution = "off";
   s.saveSuperResolution2x ??= false;
   if (typeof s.resolution === "string") s.resolution = windowResolution(s.resolution);
-  function check(id: string, value: unknown) {
-    const input = element<HTMLInputElement | HTMLSelectElement>(id);
-    let valid: boolean;
-    if (id === "resolution") {
-      valid = typeof value === "string" && Number.isFinite(Number(value)) && Number(value) > 0;
-    } else if (input instanceof HTMLSelectElement) {
-      valid = typeof value === (id === "accumulation-filter" || id === "super-resolution" ? "string" : "number") && [...input.options].some(o => o.value === String(value));
-    } else if (input.type === "checkbox") valid = typeof value === "boolean";
-    else if (input.type === "color") valid = typeof value === "string" && /^#[\da-f]{6}$/i.test(value);
-    else valid = typeof value === "number" && Number.isFinite(value) && value >= Number(input.min) && value <= Number(input.max);
-    if (!valid) throw Error("参数值无效：" + id);
+  // 历史格式要求画面字段齐全。构造白名单后再用完整配置的注册器校验，
+  // 即使文件夹带设备调优字段，也只会应用参数组支持的设置。
+  const display: Record<string, unknown> = {};
+  for (const key of [...settingInputs.map(([, key]) => key), "tier", "timeFlow", "stillAccumulation"]) {
+    if (!Object.hasOwn(s, key)) throw Error("参数组缺少 " + key);
+    display[key] = s[key];
   }
-  for (const [id, key] of settingInputs) check(id, s[key]);
-  for (const key of Object.keys(appearanceDefaults)) check(key, a[key]);
-  if (typeof s.tier !== "string" || !["shading", "basic", "voxel"].includes(s.tier) ||
-      typeof s.timeFlow !== "boolean" || typeof s.stillAccumulation !== "boolean" || (s.timeFlow && s.stillAccumulation))
-    throw Error("渲染档位或时间设置无效");
-  if (typeof c.yaw !== "number" || !Number.isFinite(c.yaw) || typeof c.pitch !== "number" || Math.abs(c.pitch) > Math.PI / 2 || !Number.isFinite(c.pitch))
-    throw Error("相机方向无效");
-  if (c.ortho !== undefined && (typeof c.ortho !== "number" || !Number.isFinite(c.ortho) || c.ortho <= 0)) throw Error("正交视野无效");
-  const appearance = Object.fromEntries(Object.keys(appearanceDefaults).map(key => [key, a[key]])) as Appearance;
-  return capture(data.name.trim(), s as unknown as ViewSettings, appearance, { yaw: c.yaw, pitch: c.pitch, ortho: c.ortho });
+  const lighting: Record<string, unknown> = {};
+  for (const key of Object.keys(appearanceDefaults)) {
+    if (!Object.hasOwn(a, key)) throw Error("参数组缺少 " + key);
+    lighting[key] = a[key];
+  }
+  if (s.timeFlow === true && s.stillAccumulation === true) throw Error("时间流动与静止累积不能同时开启");
+  if (s.timeFlow === true && a.manualSun === true) display.timeFlow = false;
+  if (!Object.hasOwn(c, "yaw") || !Object.hasOwn(c, "pitch") || c.ortho === null) throw Error("相机方向或正交视野无效");
+  const result = registry.import({
+    format: configFormat, version: 1, settings: { ...display, appearance: lighting },
+    camera: { yaw: c.yaw, pitch: c.pitch, ortho: c.ortho ?? null },
+  });
+  if (result.changes.length) throw Error("参数组无效：" + result.changes.join("、"));
+  const { yaw, pitch, ortho } = result.camera;
+  return capture(data.name.trim(), result.settings, result.settings.appearance, { yaw, pitch, ortho: ortho ?? undefined });
 }
 
 /** 在设置中管理本机参数组，文件选择与画面拖放共用同一条导入路径。 */
-export function bindPresets(settings: ViewSettings, appearance: Appearance, camera: Camera, changed: () => void, notify: (message: string) => void) {
+export function bindPresets(
+  registry: ReturnType<typeof frontendConfig>, settings: ViewSettings, appearance: Appearance, camera: Camera,
+  changed: () => void, notify: (message: string) => void, importConfig: (value: unknown) => Promise<void>,
+) {
   const list = element<HTMLSelectElement>("preset-list"), dialog = element<HTMLDialogElement>("preset-dialog");
   const name = element<HTMLInputElement>("preset-name"), fileInput = element<HTMLInputElement>("preset-file");
   const load = element<HTMLButtonElement>("preset-load"), remove = element<HTMLButtonElement>("preset-delete");
@@ -141,7 +140,7 @@ export function bindPresets(settings: ViewSettings, appearance: Appearance, came
     } catch (error) { notify("保存失败：" + error); }
   };
   load.onclick = () => {
-    try { apply(decode(library[list.selectedIndex])); } catch (error) { notify(String(error)); }
+    try { apply(decode(library[list.selectedIndex], registry)); } catch (error) { notify(String(error)); }
   };
   remove.onclick = () => {
     const title = list.value;
@@ -157,16 +156,16 @@ export function bindPresets(settings: ViewSettings, appearance: Appearance, came
   };
   element("preset-export").onclick = () => {
     const group = capture(currentName || defaultName(), settings, appearance, camera);
-    const url = URL.createObjectURL(new Blob([JSON.stringify(group, null, 2)], { type: "application/json" }));
-    const link = document.createElement("a");
-    link.download = group.name.replace(/[\\/:*?"<>|]/g, "_") + ".json";
-    link.href = url;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    downloadJSON(group.name.replace(/[\\/:*?"<>|]/g, "_") + ".json", group);
   };
-  async function importFile(file: File) {
-    try { apply(decode(JSON.parse(await file.text()))); }
-    catch (error) { notify("导入失败：" + error); }
+  async function importFile(file: File, dropped = false) {
+    try {
+      const data = JSON.parse(await file.text());
+      if (dropped && data?.format === configFormat) {
+        await importConfig(data);
+        notify(element("config-status").textContent);
+      } else apply(decode(data, registry));
+    } catch (error) { notify("导入失败：" + error); }
   }
   element("preset-import").onclick = () => fileInput.click();
   fileInput.onchange = () => {
@@ -182,8 +181,8 @@ export function bindPresets(settings: ViewSettings, appearance: Appearance, came
     if (document.querySelector("dialog[open]") || !event.dataTransfer?.files.length) return;
     event.preventDefault();
     const files = event.dataTransfer.files;
-    if (files.length === 1 && /\.json$/i.test(files[0].name)) void importFile(files[0]);
-    else notify("请拖入一个参数组 JSON 文件");
+    if (files.length === 1 && /\.json$/i.test(files[0].name)) void importFile(files[0], true);
+    else notify("请拖入一个渲染参数组或完整配置 JSON 文件");
   }, { signal: events.signal });
   return () => events.abort();
 }

@@ -23,6 +23,11 @@ export function mountRenderDebug(panel: HTMLElement, onChange?: () => void) {
   const hierarchy = element<HTMLInputElement>("hierarchy");
   const fragments = element<HTMLInputElement>("fragments");
   return {
+    sync(settings: { debug?: number; hierarchy?: boolean; fragments?: boolean }) {
+      debug.value = String(settings.debug ?? 0);
+      hierarchy.checked = settings.hierarchy ?? true;
+      fragments.checked = settings.fragments ?? true;
+    },
     status: element<HTMLOutputElement>("status"),
     drawOptions: () => ({ debug: Number(debug.value), hierarchy: hierarchy.checked, fragments: fragments.checked }),
   };

@@ -1,11 +1,11 @@
 export * from "./compositor.ts";
 export { mountLayout, element, closePopovers, type LayoutSlots } from "./ui/layout/dom.ts";
 export { createStartup, type Startup } from "./ui/layout/startup.ts";
-export { settingInputs } from "./ui/settings/settings.ts";
+export { settingInputs, windowResolution } from "./ui/settings/settings.ts";
 export { createHUD } from "./ui/layout/hud.ts";
 export { materialControls, type MaterialControlsOptions } from "./ui/settings/material-controls.ts";
 export { createView, TIER_NAMES } from "./ui/viewport/view.ts";
-export { windowResolution } from "./ui/settings/presets.ts";
+export { frontendConfig, type ConfigProfile } from "./ui/settings/config.ts";
 export type { ViewSettings } from "./ui/settings/settings.ts";
 export type { ViewOptions, ViewStats } from "./ui/viewport/types.ts";
 export type { Frontend, MountOptions, CameraPosition, Scene } from "./ui/player/types.ts";

@@ -31,6 +31,7 @@ export function recordNearSNBT(source: MinecraftSource) {
   }
 
   const recorded: MinecraftSource = {
+    setRegionCacheBudget: bytes => source.setRegionCacheBudget?.(bytes),
     open(sink) {
       source.open({
         ...sink,

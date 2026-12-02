@@ -3,7 +3,7 @@ import {
   createRenderer,
 } from "neomega-r2-core";
 import { MinecraftMemoryWorld as MemoryWorld, minecraftMemorySource } from "neomega-r2-mc";
-import { createViewerWorld, type ViewerWorld, createStartup, createView, element, mountLayout, type ViewSettings } from "neomega-r2-frontend/ui";
+import { createViewerWorld, type ViewerWorld, createStartup, createView, element, mountLayout, frontendConfig } from "neomega-r2-frontend/ui";
 import { scenes } from "./scenes.ts";
 
 mountLayout();
@@ -11,21 +11,7 @@ const startup = createStartup();
 
 const select = element<HTMLSelectElement>("scene");
 const params = new URLSearchParams(location.search);
-const settings: ViewSettings = {
-  nearRadius: 4,
-  farRadius: 8,
-  speed: 32,
-  resolution: "1",
-  tier: "shading",
-  time: 10,
-  timeFlow: false,
-  fog: true,
-  stillAccumulation: false,
-  photoScale: 1,
-  photoSupersample: 1,
-  exportScale: 1,
-  exportSupersample: 1,
-};
+const settings = frontendConfig("embedded", false).readSettings({});
 element<HTMLInputElement>("far-radius").min = "8";
 
 try {
@@ -43,6 +29,7 @@ try {
 
   const view = createView({
     renderer,
+    configProfile: "embedded",
     camera,
     settings,
     startup,

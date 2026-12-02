@@ -76,5 +76,5 @@ export function materialControls(
   };
   element("texture-reset").onclick = () => choose(null);
   size.onchange = () => choose(selected);
-  return { apply, dispose: () => task?.abort() };
+  return { apply, resize: (limit: number) => apply(selected, limit), dispose: () => task?.abort() };
 }

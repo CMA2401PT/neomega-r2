@@ -2,7 +2,7 @@
 // 协议见 neomega-r2link 的 README。
 import type { DataSource, ObjectWant, RegionCoord, WantChange, WorldSink } from "neomega-r2-core";
 
-import { ByteCache } from "neomega-r2-core/byte-cache";
+import { ByteCache, terrainCacheDefaultsMiB } from "neomega-r2-core/byte-cache";
 import type { MinecraftSink } from "neomega-r2-mc";
 
 export const R2LINK_VERSION = 4;
@@ -100,7 +100,7 @@ export function r2linkSource(url: string, options: R2LinkOptions = {}): R2LinkSo
       send({ type: "want", center, regions: { add: [], remove: [region] }, blockEntities: { add: [], remove: [] } });
     }
   }
-  const blobs = new ByteCache<{ hash: string; data: ArrayBuffer; clipped: number }>(128 * 1024 ** 2, forgetLive);
+  const blobs = new ByteCache<{ hash: string; data: ArrayBuffer; clipped: number }>(terrainCacheDefaultsMiB.raw * 1024 ** 2, forgetLive);
   function regionCache(add: RegionCoord[]) {
     const known: Record<string, string> = {};
     for (const { x, z } of add) {
@@ -183,7 +183,7 @@ export function r2linkSource(url: string, options: R2LinkOptions = {}): R2LinkSo
           confirmed.add(id);
           if (active) sink?.region(x, z, blob.data.byteLength ? blob.data.slice(0) : null);
         } else {
-          if (header.hash) {
+          if (header.hash && blobs.enabled) {
             confirmed.add(id);
             // 活动区域的缓冲区会被 sink 转移给准备线程。
             blobs.set(id, { hash: header.hash, data: active ? tail.slice(0) : tail, clipped: omitted }, tail.byteLength);
@@ -241,6 +241,7 @@ export function r2linkSource(url: string, options: R2LinkOptions = {}): R2LinkSo
 
   return {
     url,
+    setRegionCacheBudget: bytes => blobs.resize(bytes),
     get state() {
       return state;
     },

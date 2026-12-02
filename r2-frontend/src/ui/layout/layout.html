@@ -686,13 +686,21 @@
             <button id="preset-delete" class="button" title="删除所选参数组"><svg><use href="#i-trash" /></svg>删除</button>
           </div>
           <button id="preset-save" class="button wide"><svg><use href="#i-save" /></svg>把当前画面保存为参数组…</button>
-          <h3>文件</h3>
+          <h3>渲染参数组文件</h3>
           <div class="button-row">
             <button id="preset-import" class="button"><svg><use href="#i-import" /></svg>导入 JSON…</button>
             <button id="preset-export" class="button"><svg><use href="#i-share" /></svg>导出当前 JSON</button>
           </div>
           <input id="preset-file" type="file" accept=".json,application/json" hidden />
           <p class="hint">参数组包含光照、时刻、渲染档位、视距、分辨率和镜头朝向，不含坐标。把 JSON 拖进画面也能直接应用。</p>
+          <h3>完整配置</h3>
+          <p class="hint">要调整地形缓存等高级选项，先导出 JSON，再对照 guide 中的中文说明修改 settings，保存后导入。</p>
+          <div class="button-row">
+            <button id="config-import" class="button"><svg><use href="#i-import" /></svg>导入完整配置…</button>
+            <button id="config-export" class="button"><svg><use href="#i-share" /></svg>导出完整配置</button>
+          </div>
+          <input id="config-file" type="file" accept=".json,application/json" hidden />
+          <output id="config-status" class="hint" aria-live="polite"></output>
         </section>
       </div>
     </section>

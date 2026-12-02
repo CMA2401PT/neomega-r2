@@ -1,11 +1,14 @@
+export const terrainCacheDefaultsMiB = { raw: 128, prepared: 256 } as const;
+
 /** 按实际缓冲区大小淘汰最久未用的条目；空区域也计费，避免键无限增长。 */
 export class ByteCache<T> {
   private entries = new Map<string, { value: T; cost: number }>();
   private bytes = 0;
-  private readonly budget: number;
+  private budget: number;
   private readonly onEvict?: (key: string) => void;
   constructor(budget: number, onEvict?: (key: string) => void) {
-    this.budget = budget;
+    this.budget = 0;
+    this.resize(budget);
     this.onEvict = onEvict;
   }
 
@@ -28,14 +31,28 @@ export class ByteCache<T> {
       this.onEvict?.(key);
       return;
     }
+    this.entries.set(key, { value, cost });
+    this.bytes += cost;
+    this.trim();
+  }
+
+  get enabled() { return this.budget > 0; }
+
+  resize(bytes: number) {
+    if (!Number.isSafeInteger(bytes) || bytes < 0) throw RangeError("缓存预算须为非负整数字节");
+    if (bytes === this.budget) return;
+    this.budget = bytes;
+    this.trim();
+  }
+
+  private trim() {
+    if (this.bytes <= this.budget) return;
     for (const [oldest, entry] of this.entries) {
-      if (this.bytes + cost <= this.budget) break;
+      if (this.bytes <= this.budget) break;
       this.entries.delete(oldest);
       this.bytes -= entry.cost;
       this.onEvict?.(oldest);
     }
-    this.entries.set(key, { value, cost });
-    this.bytes += cost;
   }
 
   clear() {
