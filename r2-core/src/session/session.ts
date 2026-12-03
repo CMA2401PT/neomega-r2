@@ -183,13 +183,14 @@ export class WorldSession {
     );
     this.gpu = renderer.createWorld();
     // 独立入口内嵌准备线程，跨域加载核心的页面也能从自身来源启动 Worker。
-    if (!options.workerURL && typeof R2_SCENE_WORKER !== "undefined") {
+    const workerURL = typeof R2_SCENE_WORKER === "undefined"
+      ? options.workerURL ?? new URL("../scene/worker.js", import.meta.url)
+      : options.workerURL || undefined;
+    if (workerURL !== undefined) {
+      this.worker = new Worker(workerURL, { type: options.workerType ?? "module" });
+    } else {
       const url = URL.createObjectURL(new Blob([R2_SCENE_WORKER], {type: "text/javascript"}));
       try { this.worker = new Worker(url); } finally { URL.revokeObjectURL(url); }
-    } else {
-      this.worker = new Worker(options.workerURL ?? new URL("../scene/worker.js", import.meta.url), {
-        type: options.workerType ?? "module",
-      });
     }
     this.worker.onmessage = (event: MessageEvent<WorkerResponse>) => this.message(event.data);
     this.worker.onerror = (event) => {

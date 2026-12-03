@@ -49,6 +49,12 @@ DataSource (MemoryWorld / r2linkSource)
 </script>
 ```
 
+### 直接打开 R2Link Viewer
+
+从 GitHub Actions 的 `r2-browser` 产物或 GitHub Release 下载 `r2link-viewer.html`，用支持 WebGPU 的浏览器打开。页面内嵌渲染器、Java 默认材质和换包配方，打开后自动连接 `ws://127.0.0.1:24080/r2link`。运行 `kyoko-core/examples/kyoko-r2` 等 R2Link 数据源即可查看世界。
+
+使用 `?ws=...` 可以指定启动地址。连接失败时可直接修改地址，进入世界后可用底栏的“切换连接”打开地址框。点击相机按钮开始拍照，画面累积到满意时再点击一次，即可保存 PNG。[单文件构建说明](scripts/release-browser/README.md#单独构建-r2link-viewer)
+
 ### 六个单文件示例
 
 每一行是同一层的两种用法。选择一个 HTML 单独保存，用支持 WebGPU 的 Chrome 打开，页面就会从 COS 加载所需模块和材质。运行本地 `npm run demo` 后，也可以在 `http://127.0.0.1:2415/release/文件名` 预览同一示例。

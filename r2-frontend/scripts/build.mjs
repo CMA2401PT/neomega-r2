@@ -41,7 +41,7 @@ const layoutHTML = readFileSync(join(root, "src/ui/layout/layout.html"), "utf8")
 const materialControlsHTML = readFileSync(join(root, "src/ui/settings/material-controls.html"), "utf8");
 const styleCSS = readFileSync(join(root, "src/ui/layout/style.css"), "utf8");
 
-async function bundle(entry, { format = "esm", define = {}, globalName, externalDeps = false } = {}) {
+async function bundle(entry, { format = "esm", define = {}, externalDeps = false } = {}) {
   const result = await build({
     alias: externalDeps ? {} : {
       "neomega-r2-core/extra-utils/large-view": join(coreDist, "extra-utils/large-view/index.js"),
@@ -50,7 +50,6 @@ async function bundle(entry, { format = "esm", define = {}, globalName, external
     },
     entryPoints: [join(dist, entry)],
     format,
-    globalName,
     define,
     bundle: true,
     write: false,
@@ -89,8 +88,6 @@ writeFileSync(join(web, "r2-frontend.js"), `/*!\n${sourceNotice}\n\n${websrLicen
 
 // 单文件播放器复用依赖包已经编好的着色器和 Worker。
 const player = await bundle("ui/player/player.js", {
-  format: "iife",
-  globalName: "R2Player",
   define: {
     "import.meta.url": "document.baseURI",
     R2_WEBSR_MODELS: JSON.stringify(websrModels),
@@ -99,11 +96,17 @@ const player = await bundle("ui/player/player.js", {
   },
 });
 
+// R2Link 单页直接启动播放器，mount() 则在自己的 iframe 中启动同一份代码。
+writeFileSync(join(dist, "player.js"), `/*!\n${sourceNotice}\n${websrLicense}\n*/\n${player}`);
+const framePlayer = transformSync(player, {
+  format: "iife", globalName: "R2Player", target: "es2022", minify: true, legalComments: "inline",
+}).code;
+
 const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>${styleCSS}</style><body>`;
 const releaseFrontend = await bundle("index.js", {
   define: {
     R2_VIEW_HTML: JSON.stringify(html),
-    R2_VIEW_SCRIPT: JSON.stringify(player),
+    R2_VIEW_SCRIPT: JSON.stringify(framePlayer),
   },
 });
 

@@ -3,6 +3,8 @@ name: 构建浏览器入口与材质包
 on:
   push:
   pull_request:
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -57,14 +59,42 @@ jobs:
           npm run check
           npm test
           node scripts/release-browser/assemble.mjs standalone "$RUNNER_TEMP/r2-browser" "$R2_GENERATED/browser-materials"
+      - name: 验证单文件 R2Link Viewer
+        working-directory: neomega-r2
+        run: |
+          node scripts/release-browser/verify-viewer.mjs "$RUNNER_TEMP/r2-browser"
+          # 在没有相邻 JS 和材质文件的目录打开，确认 file:// 页面能执行连接入口。
+          mkdir "$RUNNER_TEMP/viewer-only"
+          cp "$RUNNER_TEMP/r2-browser/r2link-viewer.html" "$RUNNER_TEMP/viewer-only/"
+          google-chrome --headless --disable-gpu --disable-background-networking --dump-dom \
+            "file://$RUNNER_TEMP/viewer-only/r2link-viewer.html?ws=https://invalid.example" > "$RUNNER_TEMP/viewer-dom.html"
+          grep -Fq 'aria-live="polite">请输入有效的 ws:// 或 wss:// 地址</output>' "$RUNNER_TEMP/viewer-dom.html"
       - uses: actions/upload-artifact@v6
         with:
           name: r2-browser
           path: ${{ runner.temp }}/r2-browser/
           if-no-files-found: error
 
+  release:
+    name: 附加单文件 Viewer 到 GitHub Release
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: r2-browser
+          path: r2-browser
+      - name: 上传 Viewer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$RELEASE_TAG" r2-browser/r2link-viewer.html --repo "$GITHUB_REPOSITORY" --clobber
+
   publish:
-    name: 上传 JS 和材质包到 COS
+    name: 上传浏览器入口、Viewer 和材质包到 COS
     needs: build
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
