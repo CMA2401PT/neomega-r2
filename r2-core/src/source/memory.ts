@@ -114,7 +114,7 @@ export class MemoryWorld {
     this.descriptors.clear();
   }
 
-  /** 内存场景中有方块的区块占用表，供地图概览使用。布局与 R2Link ChunkIndex 一致。 */
+  /** 内存场景中有方块的区块占用表，供地图概览使用。 */
   chunkIndex(): ArrayBuffer {
     const tiles = new Map<string, { x: number; z: number; bits: Uint8Array }>();
     for (const [key, cells] of this.sections) {

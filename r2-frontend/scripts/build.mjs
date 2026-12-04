@@ -96,8 +96,6 @@ const player = await bundle("ui/player/player.js", {
   },
 });
 
-// R2Link 单页直接启动播放器，mount() 则在自己的 iframe 中启动同一份代码。
-writeFileSync(join(dist, "player.js"), `/*!\n${sourceNotice}\n${websrLicense}\n*/\n${player}`);
 const framePlayer = transformSync(player, {
   format: "iife", globalName: "R2Player", target: "es2022", minify: true, legalComments: "inline",
 }).code;

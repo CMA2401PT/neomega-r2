@@ -2,10 +2,12 @@
 package main
 
 import (
+	"archive/zip"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -26,7 +28,7 @@ func (value *paths) Set(path string) error { *value = append(*value, path); retu
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: neomega-assets <fetch|extract|patch|models|special|atlas|audit|build> -help")
+		return fmt.Errorf("usage: neomega-assets <fetch|extract|patch|models|special|atlas|items-atlas|audit|build> -help")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	var overlays paths
@@ -96,6 +98,37 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		fmt.Printf("处理特殊方块：renderer counts %v -> %s\n", report.Counts, *output)
+		return nil
+	case "items-atlas":
+		input := flags.String("pack", "", "Java resource pack directory, ZIP or client JAR")
+		output := flags.String("out", "build/java-assets/final", "item atlas output directory")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *input == "" {
+			return fmt.Errorf("items-atlas requires -pack")
+		}
+		info, err := os.Stat(*input)
+		if err != nil {
+			return err
+		}
+		var pack fs.FS = os.DirFS(*input)
+		if !info.IsDir() {
+			reader, err := zip.OpenReader(*input)
+			if err != nil {
+				return err
+			}
+			defer reader.Close()
+			pack = &reader.Reader
+		}
+		icons, err := atlas.GenerateItemAtlas(ctx, pack)
+		if err != nil {
+			return err
+		}
+		if err := icons.Write(*output); err != nil {
+			return err
+		}
+		fmt.Printf("%d item IDs, %dx%d -> %s\n", len(icons.Index.Items), icons.Index.Width, icons.Index.Height, *output)
 		return nil
 	case "atlas":
 		input := flags.String("in", "build/java-assets/works/renderers", "补全特殊方块后的快照目录")

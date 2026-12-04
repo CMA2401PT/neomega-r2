@@ -29,6 +29,7 @@ go run ./resourcegen/java-assets/cmd build -jar /path/to/client.jar
 | 文件 | 它回答的问题 |
 |---|---|
 | `blockstates.json` | 方块状态选择哪些模型？ |
+| `items-atlas.json`、`items-atlas.png` | 用物品 ID 查找二维图标的像素矩形。[格式与示例](../../README.md#物品图标图集) |
 | `items.json` | 普通物品 ID 引用哪个模型，哪些定义需要其他渲染能力？ |
 | `models.json` | 模型的几何、继承和纹理引用是什么？ |
 | `block-renderers.json` | 可以使用静态模型吗？完整外观还依赖什么渲染方式和运行时数据？ |

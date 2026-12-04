@@ -24,7 +24,7 @@ func TestFixedDisplayModelSelection(t *testing.T) {
 		if err := json.Unmarshal([]byte(data), &definition); err != nil {
 			t.Fatal(err)
 		}
-		if id, err := fixedItemReference(&definition); err != nil || id.ID != "example:fixed" {
+		if id, err := staticItemReference(&definition, "fixed"); err != nil || id.ID != "example:fixed" {
 			t.Fatalf("%s: %s, %v", data, id.ID, err)
 		}
 	}
@@ -37,7 +37,7 @@ func TestFixedDisplayModelSelection(t *testing.T) {
 		if err := json.Unmarshal([]byte(data), &definition); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := fixedItemReference(&definition); !errors.Is(err, errDynamicItem) {
+		if _, err := staticItemReference(&definition, "fixed"); !errors.Is(err, errDynamicItem) {
 			t.Fatalf("unsupported definition: %s: %v", data, err)
 		}
 	}
@@ -78,7 +78,7 @@ func TestConstantTintSurvivesFixedSelection(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"type":"minecraft:condition","property":"minecraft:using_item","on_false":{"type":"minecraft:model","model":"example:leaf","tints":[{"type":"minecraft:constant","value":-12012264}]}}`), &definition); err != nil {
 		t.Fatal(err)
 	}
-	got, err := fixedItemReference(&definition)
+	got, err := staticItemReference(&definition, "fixed")
 	if err != nil || got.ID != "example:leaf" || len(got.Tints) != 1 || got.Tints[0]&0xffffff != 0x48b518 {
 		t.Fatalf("selection=%+v err=%v", got, err)
 	}

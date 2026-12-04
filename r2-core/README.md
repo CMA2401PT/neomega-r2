@@ -7,7 +7,7 @@
 3. **离屏多采样抓取（`createCapture`）**：以超采样网格与多轮反弹逐块累积高质量画面，输出同样遵循 `FrameOutput` 契约，供上层降噪、超分或保存为 PNG。
 4. **世界会话与基础数据源**：`WorldSession`、`DataSource`、`MemoryWorld` 与 `ObjectRegistry`。
 
-`r2-core` **不绑定 `<canvas>`，不包含降噪、WebSR 超分、2D/3D 图层叠加、PNG 编码、UI，也不包含 R2Link 网络协议或材质包 ZIP 编译**——远端数据源见 [r2-link](../r2-link/README.md)，材质包解压与编译见 [assets-utils](../assets-utils/README.md)，合成后处理与 UI 见 [r2-frontend](../r2-frontend/README.md)。
+核心把颜色和深度交给宿主选择的画布。材质包解压与编译见 [assets-utils](../assets-utils/README.md)，降噪、WebSR 超分、图层合成、PNG 导出与 UI 见 [r2-frontend](../r2-frontend/README.md)。
 
 ## 离屏渲染与读取 RGB / 深度图
 

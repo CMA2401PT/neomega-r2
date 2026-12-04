@@ -1,4 +1,4 @@
-// R2Link 传输 neomega-nbt 的 SNBT。外观处理器读取 JS 值，查看面板保留 SNBT 原文。
+// 外观处理器读取 JS 值，查看面板保留 SNBT 原文。
 type NumericArray = Int8Array | Int32Array | BigInt64Array;
 type ArrayKind = "B" | "I" | "L";
 export type Tag = string | number | bigint | boolean | NumericArray | Tag[] | Compound;

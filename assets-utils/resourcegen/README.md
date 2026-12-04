@@ -5,7 +5,7 @@
 | 主题 | 输入 | 产物和用途 |
 | --- | --- | --- |
 | `java-blocks` | neomega-blocks 的 Java 状态、兼容关系、属性域和默认属性生成器 | 提供 fix-utils 构造查询所需的四份文件。 |
-| [java-assets](java-assets/README.md) | 客户端 JAR 和特殊方块模板 | 模型定义、渲染规则、图集像素 `block-atlas.png` 及配套坐标。 |
+| [java-assets](java-assets/README.md) | 客户端 JAR 和特殊方块模板 | 模型定义、渲染规则、方块图集 `block-atlas.png`、物品图标图集 `items-atlas.png` 及各自的 JSON 坐标表。 |
 | [block-geometry](block-geometry/tables.go) | 客户端资源和单层方块状态 | `block-geometry.nvtables` 记录每个状态的几何，`static-block-renderers.json` 说明生成的版本、渲染类别和跳过的状态。 |
 | [solid-faces](solid-faces/generate.go) | 方块几何 | `solid-faces.nvsolid` 用六个位记录各面是否完全实心，供邻接修复查询。 |
 | [top-colors](top-colors/color.go) | 方块几何与图集像素 | `top-colors.nvcolor` 保存俯视颜色，供 full-view 和六面材质生成器使用。 |

@@ -11,7 +11,7 @@ import (
 	"neomega-view-utils/r2assets/resourcegen/java-assets/utils/jsonfile"
 )
 
-// 与客户端 items/*.json 保持相同结构，只折叠固定展示且无物品组件时可确定的分支。
+// 与客户端 items/*.json 保持相同结构，按展示上下文折叠缺省物品可确定的分支。
 type staticItemModel struct {
 	Type           string            `json:"type"`
 	Property       string            `json:"property"`
@@ -37,9 +37,9 @@ type itemReference struct {
 	Tints []uint32
 }
 
-func fixedItemReference(definition *staticItemModel) (itemReference, error) {
+func staticItemReference(definition *staticItemModel, displayContext string) (itemReference, error) {
 	if definition == nil {
-		return itemReference{}, fmt.Errorf("%w: no fixed display fallback", errDynamicItem)
+		return itemReference{}, fmt.Errorf("%w: no display fallback", errDynamicItem)
 	}
 	if len(definition.Transformation) != 0 {
 		return itemReference{}, fmt.Errorf("%w: item transformation", errDynamicItem)
@@ -67,10 +67,10 @@ func fixedItemReference(definition *staticItemModel) (itemReference, error) {
 		id, err := model.ParseResourceID(reference)
 		return itemReference{ID: id, Tints: colors}, err
 	case "minecraft:condition":
-		// 展示框里的物品没有使用者、鱼钩或选中的收纳袋物品；默认鞘翅未损坏。
+		// 静态预览的物品没有使用者、鱼钩或选中的收纳袋物品；默认鞘翅未损坏。
 		switch definition.Property {
 		case "minecraft:using_item", "minecraft:fishing_rod/cast", "minecraft:bundle/has_selected_item", "minecraft:broken":
-			return fixedItemReference(definition.OnFalse)
+			return staticItemReference(definition.OnFalse, displayContext)
 		}
 	case "minecraft:select":
 		switch definition.Property {
@@ -85,20 +85,20 @@ func fixedItemReference(definition *staticItemModel) (itemReference, error) {
 					values = []string{value}
 				}
 				for _, value := range values {
-					if value == "fixed" {
-						return fixedItemReference(&choice.Model)
+					if value == displayContext {
+						return staticItemReference(&choice.Model, displayContext)
 					}
 				}
 			}
-			return fixedItemReference(definition.Fallback)
+			return staticItemReference(definition.Fallback, displayContext)
 		case "minecraft:block_state", "minecraft:charge_type", "minecraft:trim_material":
 			// 缺省物品没有 block_state、装填物或盔甲纹饰组件。
-			return fixedItemReference(definition.Fallback)
+			return staticItemReference(definition.Fallback, displayContext)
 		}
 	case "minecraft:range_dispatch":
 		switch definition.Property {
 		case "minecraft:use_cycle", "minecraft:use_duration", "minecraft:crossbow/pull":
-			// 固定展示中没有使用者，使用时间和拉弓进度为零。
+			// 静态预览中没有使用者，使用时间和拉弓进度为零。
 			selected, threshold := definition.Fallback, -1.0e300
 			for i := range definition.Entries {
 				entry := &definition.Entries[i]
@@ -106,7 +106,7 @@ func fixedItemReference(definition *staticItemModel) (itemReference, error) {
 					selected, threshold = &entry.Model, entry.Threshold
 				}
 			}
-			return fixedItemReference(selected)
+			return staticItemReference(selected, displayContext)
 		}
 	}
 	return itemReference{}, fmt.Errorf("%w: %s %s", errDynamicItem, definition.Type, definition.Property)
@@ -124,7 +124,7 @@ func staticItems(snapshot asset.Snapshot, input string, models model.Models, sel
 		if err != nil {
 			return items, err
 		}
-		target, err := fixedItemReference(&definition.Model)
+		target, err := staticItemReference(&definition.Model, "fixed")
 		if errors.Is(err, errDynamicItem) {
 			items.Unsupported[string(id)] = err.Error()
 			continue

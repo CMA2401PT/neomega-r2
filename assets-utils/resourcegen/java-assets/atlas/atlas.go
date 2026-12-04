@@ -191,6 +191,13 @@ func Run(ctx context.Context, opt Options) (*jmodel.Atlas, error) {
 	if err := os.WriteFile(filepath.Join(opt.OutputDir, "THIRD_PARTY_NOTICES.txt"), []byte(legal.Text()), 0644); err != nil {
 		return nil, err
 	}
+	icons, err := buildItemAtlas(ctx, os.DirFS(opt.InputDir), &snapshot, models)
+	if err != nil {
+		return nil, err
+	}
+	if err := icons.Write(opt.OutputDir); err != nil {
+		return nil, err
+	}
 	return &atlas, nil
 }
 

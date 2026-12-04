@@ -250,6 +250,10 @@ func TestJARToTablesAndPixelCoordinates(t *testing.T) {
 	if items.Models["demo:separate_id"] != "demo:block/panel" {
 		t.Fatalf("item reference lost across extraction and patching: %+v", items)
 	}
+	icons := readJSON[atlasgen.ItemAtlasIndex](t, filepath.Join(output, "items-atlas.json"))
+	if rect, ok := icons.Items["demo:separate_id"]; !ok || rect == icons.Fallback {
+		t.Fatalf("expected icon for the selected model face, got %v", rect)
+	}
 	parsed, err := jmodel.Load(output)
 	if err != nil {
 		t.Fatal(err)
