@@ -587,9 +587,23 @@ export function createView({ renderer, camera, settings, configProfile, setTextu
     drawn = "";
     onSettings?.();
   }
+  function pickAt(world: ViewerWorld | null, x: number, y: number) {
+    if (!world || map.open) return Promise.resolve(null);
+    const rect = viewCanvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return Promise.resolve(null);
+    return world.pick(structuredClone(displayedCamera ?? camera), {
+      width: rect.width,
+      height: rect.height,
+      x,
+      y,
+      objects: true,
+      voxel: shownTier === "voxel",
+    });
+  }
   refreshSettings();
   return {
     overlay: layers.overlay,
+    pickAt,
     debugStatus: debugPanel.status,
     hud, map, frame, refreshSettings, cancelPhoto, frames: rate.intervals,
     get fps() { return rate.fps; },

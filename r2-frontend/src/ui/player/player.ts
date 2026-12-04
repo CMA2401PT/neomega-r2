@@ -89,7 +89,8 @@ export async function start(options: MountOptions): Promise<Frontend> {
     if (options.actions) element("host-actions").append(options.actions);
     await setScene(options);
     frame = requestAnimationFrame(draw);
-    return { overlay: view.overlay, moveCamera, setScene, setMaterialPack: materials.apply, dispose };
+    const pick = (x: number, y: number) => view.pickAt(world ?? null, x, y);
+    return { overlay: view.overlay, moveCamera, pick, setScene, setMaterialPack: materials.apply, dispose };
   } catch (error) {
     dispose();
     throw error;
