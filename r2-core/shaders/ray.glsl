@@ -835,7 +835,12 @@ bool march(float limit,bool submerged){
 #if R2_PICK
     if(!touched)pickedOwner=hit.owner;
 #endif
-    contribute(hit.color,hit.alpha,hit.t,hit.material,hit.unlit,1.0);if(brightest(throughput)<=.001){finished=true;break;}afterHit=hit.t+EPS;t=afterHit;if(t<end-EPS)continue;}
+    contribute(hit.color,hit.alpha,hit.t,hit.material,hit.unlit,1.0);
+    if(brightest(throughput)<=.001){finished=true;break;}
+    // At long distances EPS may round away. Always exclude this transparent face on the next query.
+    afterHit=max(hit.t+EPS,uintBitsToFloat(floatBitsToUint(hit.t)+1u));
+    t=afterHit;if(t<end-EPS)continue;
+  }
 #endif
   t=end;cell=nextCell;side=exitSide^1;entering=true;
   if(t>=last-EPS){absorbWater(t);if(last<limit&&previous!=0u&&brightest(throughput)>.001)boundarySurface(previous,previousModel,exitSide,t,false);finished=true;break;}
@@ -936,6 +941,9 @@ vec3 tracePath(vec3 view,vec3 origin){
   captureBounce=uPass==1&&(primaryRay||job.kind==BOUNCE);
 #endif
   bool finished=march(job.limit,job.submerged);
+#if R2_CUBE_PASS
+  if(needsFullModel)return vec3(0);
+#endif
   if(primaryRay&&!finished)return vec3(1e4,0,1e4);
   if(primaryRay){
    if(touched)viewDepth=firstDepth*dot(view,uForward);
@@ -960,6 +968,9 @@ vec3 tracePath(vec3 view,vec3 origin){
     shadowDirection=lightDir;
    }
    vec3 transmittedLight=incidentSunGain*sunVisibility(shadowOrigin,shadowDirection);
+#if R2_CUBE_PASS
+   if(needsFullModel)return vec3(0);
+#endif
    if(query==0)directFactor=transmittedLight;
    else{
     // Henyey–Greenstein 相函数偏向前方。直射着色使用 E/π，相函数的 1/(4π) 因而留下 1/4。
@@ -970,6 +981,9 @@ vec3 tracePath(vec3 view,vec3 origin){
   }
 #else
   if(surfaceShadow)directFactor=sunVisibility(shadowOrigin,shadowDirection);
+#if R2_CUBE_PASS
+  if(needsFullModel)return vec3(0);
+#endif
 #endif
   vec3 lit=radiance+directSum*directFactor;
   if(job.kind==PRIMARY||job.kind==BOUNCE){
