@@ -29,7 +29,7 @@ export function panoramaLayout(width: number, height: number, pixelsPerBlock: nu
   return { outputWidth, outputHeight, stride, margin, tileWidth, tileHeight, total };
 }
 
-interface ExportOptions {
+export interface ExportOptions {
   camera: Camera;
   bounds: ChunkBounds;
   planeY: number;
@@ -49,7 +49,10 @@ interface ExportOptions {
   progress(done: number, total: number): void;
 }
 
-/** 顺序移动同一会话的观察窗口。调用期间由导出器独占相机调度与 GPU 绘制。 */
+/**
+ * [Contract] 1) 调用期间独占 session 窗口与 renderer 绘制; 2) margin 与 film.ts 泛光最粗 mip(128px) 对齐;
+ * 3) 所有异常/取消路径在 finally 中销毁 capture。
+ */
 export async function exportPanorama(session: WorldSession, options: ExportOptions): Promise<Blob> {
   const { bounds, camera, planeY, pixelsPerBlock, tier, signal, outputScale } = options;
   const { width, height } = panoramaSize(camera, bounds, pixelsPerBlock);
@@ -87,7 +90,8 @@ export async function exportPanorama(session: WorldSession, options: ExportOptio
         // 让取消按钮、设备错误及 capture 的完成通知在下一次提交前得到处理。
         await new Promise<void>(resolve => setTimeout(resolve, 0));
       }
-      return await options.readFrame(capture.frame!);
+      if (!capture.frame) throw Error("全景瓦片未产出有效帧");
+      return await options.readFrame(capture.frame);
     } finally {
       capture.dispose();
     }

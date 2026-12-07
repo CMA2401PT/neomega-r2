@@ -19,6 +19,10 @@
     const canvas = document.querySelector("canvas");
     const output = document.querySelector("output");
     const pack = await fetch("https://omega-1259160345.cos.accelerate.myqcloud.com/r2/default-materials.zip");
+    if (!pack.ok) {
+      output.textContent = `加载默认材质包失败（HTTP ${pack.status}）`;
+      throw Error("默认材质包加载失败：" + pack.status);
+    }
     const renderer = await createRenderer({
       readResource: openMaterialPack(new Uint8Array(await pack.arrayBuffer())),
       depthOutput: true,
@@ -33,7 +37,7 @@
     // rgba 是每像素四个字节的 Uint8Array，depth 是每像素一个格数的 Float32Array。
     const [rgba, depth] = await Promise.all([renderer.pixels(), renderer.depthPixels()]);
     const ctx = canvas.getContext("2d");
-    ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba.buffer), width, height), 0, 0);
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
 
     function showPixel(x, y, picked = "") {
       const i = y * width + x;

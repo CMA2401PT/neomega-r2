@@ -102,13 +102,25 @@ func (condition *Condition) UnmarshalJSON(data []byte) error {
 func (condition Condition) MarshalJSON() ([]byte, error) {
 	fields := map[string]json.RawMessage{}
 	for key, value := range condition.Properties {
-		fields[key], _ = json.Marshal(value)
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+		fields[key] = raw
 	}
 	if condition.OR != nil {
-		fields["OR"], _ = json.Marshal(condition.OR)
+		raw, err := json.Marshal(condition.OR)
+		if err != nil {
+			return nil, err
+		}
+		fields["OR"] = raw
 	}
 	if condition.AND != nil {
-		fields["AND"], _ = json.Marshal(condition.AND)
+		raw, err := json.Marshal(condition.AND)
+		if err != nil {
+			return nil, err
+		}
+		fields["AND"] = raw
 	}
 	return json.Marshal(fields)
 }

@@ -1,6 +1,6 @@
 import { AIR, blockHash } from "./hash.ts";
-import type { DataSource, ObjectWant, WantChange, WorldSink } from "../session/session.ts";
-import type { ObjectDescriptor, Vec3 } from "../contracts.ts";
+import { cellIndex, inNearRange, packSection, REGION_BLOCKS, REGION_MAGIC, regionKey } from "../scene/codec.ts";
+import type { DataSource, ObjectDescriptor, ObjectWant, Vec3, WantChange, WorldSink } from "../contracts.ts";
 
 /** 一个子区块（subchunk）的方块哈希：4096 项，第 i 项是格子 x = i >> 8, z = (i >> 4) & 15, y = i & 15。0 表示空气。 */
 export interface SectionBlocks {
@@ -9,19 +9,12 @@ export interface SectionBlocks {
   blocks: Uint32Array;
 }
 
-/** 把同一 r2region 内的子区块编码成会话接受的数据（格式见 README 的「区域编码」）。全是空气的子区块省略。 */
+/** 把同一 r2region 内的子区块编码成会话接受的数据（格式见 r2-core/README.md「区域编码」）。全是空气的子区块省略。 */
 export function encodeRegion(sections: Iterable<SectionBlocks>): ArrayBuffer {
-  const words: number[] = [0x34504c54, 0];
+  const words: number[] = [REGION_MAGIC, 0];
   for (const { position, blocks } of sections) {
-    const palette = [...new Set(blocks)];
+    const { bits, palette, words: packed } = packSection(blocks);
     if (palette.length === 1 && palette[0] === 0) continue;
-    const lookup = new Map(palette.map((hash, i) => [hash, i])),
-      bits = palette.length === 1 ? 0 : Math.max(1, Math.ceil(Math.log2(palette.length))),
-      per = bits ? Math.floor(32 / bits) : 0,
-      packed = new Uint32Array(bits ? Math.ceil(4096 / per) : 0);
-    if (bits)
-      for (let i = 0; i < 4096; i++)
-        packed[Math.floor(i / per)] |= lookup.get(blocks[i])! << ((i % per) * bits);
     words.push(position[0], position[1], position[2], bits, palette.length, packed.length);
     for (const hash of palette) words.push(hash || AIR);
     for (const word of packed) words.push(word);
@@ -37,7 +30,7 @@ export interface Changes {
 }
 
 const sectionKey = (x: number, y: number, z: number) => `${x}/${y}/${z}`;
-const regionOf = (x: number, z: number) => `${Math.floor(x / 128)}/${Math.floor(z / 128)}`;
+const regionOf = (x: number, z: number) => regionKey(Math.floor(x / REGION_BLOCKS), Math.floor(z / REGION_BLOCKS));
 
 /** 内存里的方块世界：按方块坐标写入状态，按区域编码。验证场景、测试和小型工具用它代替存档。
  * 改动在 commit() 时通知由 memorySource 打开的数据源，正在显示的区域会重新提交。
@@ -63,10 +56,14 @@ export class MemoryWorld {
       section = new Uint32Array(4096);
       this.sections.set(key, section);
       const region = regionOf(x, z);
-      if (!this.regions.has(region)) this.regions.set(region, new Set());
-      this.regions.get(region)!.add(key);
+      let memberKeys = this.regions.get(region);
+      if (!memberKeys) {
+        memberKeys = new Set();
+        this.regions.set(region, memberKeys);
+      }
+      memberKeys.add(key);
     }
-    section[((x & 15) << 8) | ((z & 15) << 4) | (y & 15)] = hash;
+    section[cellIndex(x & 15, y & 15, z & 15)] = hash;
     this.changed.blocks.add(regionOf(x, z));
   }
 
@@ -81,7 +78,7 @@ export class MemoryWorld {
   /** 方块哈希，0 表示空气。 */
   get(x: number, y: number, z: number): number {
     const section = this.sections.get(sectionKey(Math.floor(x / 16), Math.floor(y / 16), Math.floor(z / 16)));
-    return section ? section[((x & 15) << 8) | ((z & 15) << 4) | (y & 15)] : 0;
+    return section ? section[cellIndex(x & 15, y & 15, z & 15)] : 0;
   }
 
   /** 通知订阅者在下一次 commit 时重新读取这个位置的近景。 */
@@ -107,8 +104,7 @@ export class MemoryWorld {
   /** 清空方块与对象。 */
   clear(): void {
     for (const region of this.regions.keys()) this.changed.blocks.add(region);
-    for (const descriptor of this.descriptors.values())
-      this.markObjectsChanged(descriptor.position);
+    for (const descriptor of this.descriptors.values()) this.markObjectsChanged(descriptor.position);
     this.sections.clear();
     this.regions.clear();
     this.descriptors.clear();
@@ -120,7 +116,8 @@ export class MemoryWorld {
     for (const [key, cells] of this.sections) {
       if (!cells.some((hash) => hash !== 0 && hash !== AIR)) continue;
       const [x, , z] = key.split("/").map(Number);
-      const tx = Math.floor(x / 32), tz = Math.floor(z / 32);
+      const tx = Math.floor(x / 32),
+        tz = Math.floor(z / 32);
       const tileKey = `${tx}/${tz}`;
       let tile = tiles.get(tileKey);
       if (!tile) {
@@ -130,7 +127,8 @@ export class MemoryWorld {
       const bit = (z & 31) * 32 + (x & 31);
       tile.bits[bit >> 3] |= 1 << (bit & 7);
     }
-    const buffer = new ArrayBuffer(tiles.size * 136), header = new DataView(buffer);
+    const buffer = new ArrayBuffer(tiles.size * 136),
+      header = new DataView(buffer);
     let offset = 0;
     for (const tile of tiles.values()) {
       header.setInt32(offset, tile.x, true);
@@ -150,29 +148,33 @@ export class MemoryWorld {
 
   /** r2region (x, z) 的编码；没有方块时为 null。 */
   region(x: number, z: number): ArrayBuffer | null {
-    const keys = this.regions.get(`${x}/${z}`);
+    const keys = this.regions.get(regionKey(x, z));
     if (!keys) return null;
-    const data = encodeRegion(
-      [...keys].map((key) => ({ position: key.split("/").map(Number), blocks: this.sections.get(key)! })),
-    );
+    const list: SectionBlocks[] = [];
+    for (const key of keys) {
+      const blocks = this.sections.get(key);
+      if (blocks) list.push({ position: key.split("/").map(Number), blocks });
+    }
+    const data = encodeRegion(list);
     return new Uint32Array(data)[1] ? data : null;
   }
 
   /** 区域 (x, z) 内、以区块坐标 center 为圆心 radius 区块以内的对象；竖直方向最多取 radius + 1 个 section。 */
   objects(x: number, z: number, center: number[], radius: number): ObjectDescriptor[] {
-    return this.inRange(this.descriptors.values(),x,z,center,radius);
+    return this.inRange(this.descriptors.values(), x, z, center, radius);
   }
-  protected inRange<T extends {position: Vec3}>(entries: Iterable<T>, x: number, z: number, center: number[], radius: number): T[] {
-    const vertical = Math.min(radius + 1, 12);
-    return [...entries].filter(({ position }) => {
-      const [cx, cy, cz] = position.map((v) => Math.floor(v / 16));
-      return (
-        Math.floor(cx / 8) === x &&
-        Math.floor(cz / 8) === z &&
-        (cx - center[0]) ** 2 + (cz - center[2]) ** 2 <= radius * radius &&
-        Math.abs(cy - center[1]) <= vertical
-      );
-    });
+  protected inRange<T extends { position: Vec3 }>(
+    entries: Iterable<T>,
+    x: number,
+    z: number,
+    center: number[],
+    radius: number,
+  ): T[] {
+    const result: T[] = [];
+    for (const entry of entries) {
+      if (inNearRange(entry.position, x, z, center, radius)) result.push(entry);
+    }
+    return result;
   }
 
   /** 把 set、fill、对象和 clear 的改动交给已打开的数据源。 */
@@ -239,15 +241,19 @@ export function memorySource<Sink extends WorldSink = WorldSink>(
       });
     },
     want(change: WantChange) {
-      for (const { x, z } of change.regions.remove) regions.delete(`${x}/${z}`);
-      for (const { x, z } of change.objects.remove) objects.delete(`${x}/${z}`);
+      for (const { x, z } of change.regions.remove) regions.delete(regionKey(x, z));
+      for (const { x, z } of change.objects.remove) objects.delete(regionKey(x, z));
       for (const { x, z } of change.regions.add) {
-        regions.add(`${x}/${z}`);
-        pending.add(`${x}/${z}`), schedule();
+        const key = regionKey(x, z);
+        regions.add(key);
+        pending.add(key);
+        schedule();
       }
       for (const { x, z, center, radius } of change.objects.add) {
-        objects.set(`${x}/${z}`, { center, radius });
-        pendingObjects.add(`${x}/${z}`), schedule();
+        const key = regionKey(x, z);
+        objects.set(key, { center, radius });
+        pendingObjects.add(key);
+        schedule();
       }
     },
     close() {

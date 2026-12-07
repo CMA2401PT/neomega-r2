@@ -7,7 +7,7 @@ import (
 )
 
 func TestFireConnections(t *testing.T) {
-	f := fixtureFixer()
+	f := fixtureFixer(t)
 	stone := stateBlock(t, "stone", nil)
 	for _, test := range []struct {
 		name     string

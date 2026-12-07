@@ -25,6 +25,9 @@ func New(catalog *Catalog) *Renderer {
 }
 
 func (r *Renderer) Render(id string) (geometry.Mesh, error) {
+	if r == nil || r.catalog == nil {
+		return geometry.Mesh{}, fmt.Errorf("item renderer catalog is nil")
+	}
 	// 返回以展示中心为原点、已应用 fixed 变换的副本，调用者可以自由摆放。
 	mesh, ok := r.catalog.Items[id]
 	if !ok {
@@ -32,6 +35,18 @@ func (r *Renderer) Render(id string) (geometry.Mesh, error) {
 			return geometry.Mesh{}, fmt.Errorf("unsupported item %s: %s", id, reason)
 		}
 		return geometry.Mesh{}, fmt.Errorf("static item %s missing", id)
+	}
+	return geometry.Mesh{Quads: slices.Clone(mesh.Quads)}, nil
+}
+
+// Model 查询直接引用的静态模型资源（如展示框框体模型）。
+func (r *Renderer) Model(id string) (geometry.Mesh, error) {
+	if r == nil || r.catalog == nil {
+		return geometry.Mesh{}, fmt.Errorf("item renderer catalog is nil")
+	}
+	mesh, ok := r.catalog.Models[id]
+	if !ok {
+		return geometry.Mesh{}, fmt.Errorf("static model %s missing", id)
 	}
 	return geometry.Mesh{Quads: slices.Clone(mesh.Quads)}, nil
 }

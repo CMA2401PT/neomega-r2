@@ -1,6 +1,7 @@
 /// <reference types="@webgpu/types" />
 // 两个 2× CNN 的网络结构和权重来自 WebSR。此处直接消费 R2 的 GPU 纹理。
-import type { SuperResolution } from "./denoise.ts";
+/** 输出画面可用的 2× 超分模型。 */
+export type SuperResolution = "off" | "cnn-xs" | "cnn-s";
 
 type Model = Exclude<SuperResolution, "off">;
 declare const R2_WEBSR_MODELS: Record<Model, { offsets: number[]; data: string }>;
@@ -16,6 +17,7 @@ struct Tile { origin: vec2i, stage: u32, weights: u32, size: vec2u }
 @group(0) @binding(4) var<uniform> tile: Tile;
 override groups: u32 = 4u;
 override halo: u32 = 7u;
+override isXS: bool = false;
 
 fn matrix(i: u32) -> mat4x4f { return mat4x4f(w[i], w[i+1], w[i+2], w[i+3]); }
 fn address(stage: u32, p: vec2u, g: u32) -> u32 {
@@ -55,7 +57,7 @@ fn convolution(@builtin(global_invocation_id) id: vec3u) {
   for (var g=0u; g<groups; g++) {
     var v = vec4f(0);
     if (inside(tile.origin+p,textureDimensions(source))) {
-      if (halo == 2u) {
+      if (isXS) {
         v = w[tile.weights+g];
         for (var k=0u; k<9u; k++) {
           let pix = feature(0,p+offset(k),g);
@@ -90,15 +92,15 @@ fn baseColor(low: vec2i, sub: vec2u) -> vec3f {
   let hi=vec2i(textureDimensions(source))-1;
   var sum=vec3f(0);
   // XS 的残差叠加到双线性底图，S 叠加到 Catmull-Rom 双三次底图。
-  let first=select(-1,0,halo==2u);
-  let last=select(2,1,halo==2u);
+  let first=select(-1,0,isXS);
+  let last=select(2,1,isXS);
   for(var y=first;y<=last;y++){
     for(var x=first;x<=last;x++){
       let d=abs(vec2f(f32(x),f32(y))-f);
-      let weight=select(cubic(d.x)*cubic(d.y),(1.0-d.x)*(1.0-d.y),halo==2u);
+      let weight=select(cubic(d.x)*cubic(d.y),(1.0-d.x)*(1.0-d.y),isXS);
       let q=base+vec2i(x,y);
       let size=hi+1;
-      let coord=select(clamp(q,vec2i(0),hi),(q+size)%size,halo==2u);
+      let coord=select(clamp(q,vec2i(0),hi),(q+size)%size,isXS);
       sum+=weight*textureLoad(source,coord,0).rgb;
     }
   }
@@ -112,7 +114,7 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3u) {
   if (!inside(low,textureDimensions(source))) {return;}
   var rgb: array<vec4f,3>;
   for(var c=0u;c<3u;c++) {
-    if(halo==2u) {
+    if(isXS) {
       rgb[c]=w[tile.weights+c];
       for(var g=0u;g<4u;g++) {
         let v=features[address(1u,p,g)];
@@ -184,11 +186,15 @@ function createPipelines(device: GPUDevice, model: Model) {
   ] });
   const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
   const module = device.createShaderModule({ label: "WebSR", code: shader });
-  const groups = model === "cnn-s" ? 2 : 4, halo = model === "cnn-xs" ? 2 : 7;
-  const pipelines = ["stem", "convolution", "reconstruct"].map(entryPoint => device.createComputePipeline({
-    label: `WebSR ${model} ${entryPoint}`, layout: pipelineLayout,
-    compute: { module, entryPoint, constants: { groups, halo } },
-  }));
+  const isXS = model === "cnn-xs";
+  const groups = model === "cnn-s" ? 2 : 4, halo = isXS ? 2 : 7;
+  const pipelines = ["stem", "convolution", "reconstruct"].map((entryPoint) =>
+    device.createComputePipeline({
+      label: `WebSR ${model} ${entryPoint}`,
+      layout: pipelineLayout,
+      compute: { module, entryPoint, constants: { groups, halo, isXS: Number(isXS) } },
+    }),
+  );
   const resize = device.createComputePipeline({
     label: "WebSR 输出尺寸缩放", layout: "auto", compute: { module: device.createShaderModule({ code: resizeShader }), entryPoint: "resize" },
   });
@@ -196,7 +202,10 @@ function createPipelines(device: GPUDevice, model: Model) {
 }
 const caches = new WeakMap<GPUDevice, Map<Model, ReturnType<typeof createPipelines>>>();
 
-/** 直接从 width × height 原图重建两倍图。多个输出尺寸可共用这一次推理。 */
+/**
+ * [Contract] 1) 管线按 GPUDevice 缓存于 WeakMap; 2) tileSize=128+halo 约束中间特征显存，超 maxTextureDimension2D 时按 2d-array 象限拆分;
+ * 3) 调用方退出前必须调用 dispose()。
+ */
 export function createWebSR(device: GPUDevice, model: Model, width: number, height: number) {
   let cache = caches.get(device);
   if (!cache) caches.set(device, cache = new Map());
@@ -253,7 +262,7 @@ export function createWebSR(device: GPUDevice, model: Model, width: number, heig
         (resized ? resized.width * resized.height * 4 : 0);
     },
     /** 新样本才运行神经网络。恰好输出 2× 原图时直接交付 GPU 纹理。 */
-    image(enc: GPUCommandEncoder, input: GPUTexture, newSample: boolean,
+    upscale(enc: GPUCommandEncoder, input: GPUTexture, newSample: boolean,
       size: { width: number; height: number }): GPUTexture {
       const fullSize = size.width === 2 * width && size.height === 2 * height;
       let pass: GPUComputePassEncoder | undefined;

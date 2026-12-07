@@ -3,7 +3,7 @@ package fixer
 import "testing"
 
 func TestPlantHeads(t *testing.T) {
-	f := fixtureFixer()
+	f := fixtureFixer(t)
 	for _, test := range []struct {
 		name string
 		dy   int

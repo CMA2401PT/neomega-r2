@@ -242,34 +242,16 @@ go run ./resourcegen/java-assets/cmd audit \
 
 这条命令检查原始 JAR 的方块纹理是否全部收录、所需纹理是否存在、PNG 尺寸与坐标是否一致，并比较补全前后的几何覆盖。全部差异名称保存在 JSON 中。**它检查资源覆盖，不等同于运行游戏渲染器逐像素比对外观。**
 
-下表来自目标版本 Java 26.3 客户端的构建，可在 `neomega-r2/assets-utils` 目录执行以下命令复现。原始数量取自 `build/java-assets/works/extracted/snapshot.json`，输出数量取自 `build/java-assets/final/build-info.json`，尺寸取自 `build/java-assets/final/block-atlas.png`：
+可在 `neomega-r2/assets-utils` 目录执行以下命令生成指定版本并从 `build-info.json` 与 `snapshot.json` 查看该版本的实际统计：
 
 ```sh
-go run ./resourcegen/java-assets/cmd build \
+GOWORK=off go run ./resourcegen/java-assets/cmd build \
   -jar .cache/26.3/client.jar \
   -work build/java-assets/works \
   -out build/java-assets/final
 ```
 
-| 项目 | 结果 |
-|---|---:|
-| JAR 方块状态 / 模型 / PNG | 1,288 / 4,192 / 3,964 |
-| 输出方块状态 / 模型 | 1,290 / 4,357 |
-| 原生模型 / 特殊静态预览 | 1,194 / 86 |
-| 流体 / 不可见 / 运行时动态 | 3 / 6 / 1 |
-| 最终图集纹理数 / 尺寸 | 2,013 / 2048×1024 |
-
-模型统计包含 block/item 模型及导入的模板依赖；PNG 统计包含实体与其他类别，因此这些数量不应相等。输出状态额外包含两个诊断方块。
-
-旧 viewer 的历史名称和纹理布局可能与目标 JAR 不同，覆盖核对应比较具体资源及其用途。历史输入和核对结果见 [历史核对说明](utils/inventory/audits/README.md)。
-
-## 与 mc-viewer-svelte 衔接
-
-资源生成完整之后，还需要消费者理解相应格式。资源命名、图集文件名和 UV 字段参考 `mc-assets`，但本工具交付拆开的单版本表。旧 viewer 需要按完整资源 ID 查询模型与纹理，并将合并文件和 `latest` 包装层改为读取 `blockstates.json`、`models.json` 与展开的 `block-atlas.json`。`block-renderers.json` 补充特殊渲染需求。
-
-历史外部项目 mc-viewer-svelte 的方块状态数据基于 Java `1.20.2`。要显示目标版本资源，需要同步更新状态数据与模型消费者，并接入渲染说明表。
-
-消费者完成适配后，整组替换产物，再在 viewer 运行 `pnpm generate`。viewer 的 `rtids.json` 和渲染数据仍由它自己的生成流程负责。
+历史覆盖核对记录见 [utils/inventory/audits/README.md](utils/inventory/audits/README.md)。
 
 ## 在 Go 中调用与扩展
 

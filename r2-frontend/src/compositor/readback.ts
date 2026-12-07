@@ -1,4 +1,5 @@
 /// <reference types="@webgpu/types" />
+// [Contract] 按 device.limits.maxBufferSize 与 256 字节行对齐分批读回；finally 必须销毁全部暂存 GPUBuffer。
 /** 从左上角起始按行紧密读回 GPU 纹理像素。大幅纹理按设备缓冲上限分批读取。 */
 export async function readTexture(device: GPUDevice, texture: GPUTexture, bytes: number) {
   const row = texture.width * bytes, pitch = Math.ceil(row / 256) * 256;

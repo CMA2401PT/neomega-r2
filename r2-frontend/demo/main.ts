@@ -46,9 +46,7 @@ try {
   const status = view.debugStatus;
 
   function fragmentReferences(): number {
-    let count = 0;
-    for (const region of displayed?.session.gpu.regions.values() ?? []) count += region.stats.fragmentReferences;
-    return count;
+    return displayed?.session.gpu.totalFragmentReferences() ?? 0;
   }
 
   function setCamera(eye: number[], target: number[]) {

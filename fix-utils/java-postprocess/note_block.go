@@ -36,7 +36,7 @@ func (f *Fixer) noteBlockInstrument(view snapshot) map[position]ir.IRBlock {
 			}
 		}
 		states := block.States().Set("instrument", instrument)
-		updated := ir.IRBlock(block.NameWithNameSpace() + " " + string(states)).Tidy()
+		updated := withStates(block, states)
 		if updated != block {
 			changes[pos] = updated
 		}
@@ -76,10 +76,10 @@ func noteInstrument(name string) string {
 		return "snare"
 	case strings.Contains(name, "glass"), name == "sea_lantern", name == "beacon":
 		return "hat"
-	case isWoodish(name):
-		return "bass"
 	case isStoneish(name):
 		return "basedrum"
+	case isWoodish(name):
+		return "bass"
 	default:
 		return "harp"
 	}

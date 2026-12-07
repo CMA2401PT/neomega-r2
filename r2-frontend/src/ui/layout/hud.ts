@@ -4,8 +4,6 @@ import { settingInputs, type ViewSettings } from "../settings/settings.ts";
 import { closePopovers, element } from "./dom.ts";
 import { bindSettingsSheet } from "../settings/settings-sheet.ts";
 
-export { closePopovers, element };
-
 /** 让界面事件通过回调交给宿主，读数只在用户没有编辑时跟随相机。 */
 export function createHUD({ settings, jump, changed }: { settings: ViewSettings; jump(position: number[]): void; changed(key?: keyof ViewSettings): void }) {
   // 帮助使用模态窗口，阅读时暂停场景键盘操作，关闭后由浏览器归还焦点。
@@ -17,6 +15,7 @@ export function createHUD({ settings, jump, changed }: { settings: ViewSettings;
   help.onkeydown = event => event.stopPropagation();
   const fields = ["x", "y", "z"].map(id => element<HTMLInputElement>(id)),
     form = element<HTMLFormElement>("teleport");
+  const events = new AbortController();
   let loaded = false,
     dirty = false,
     toastTimer: number | undefined,
@@ -74,8 +73,8 @@ export function createHUD({ settings, jump, changed }: { settings: ViewSettings;
   window.addEventListener("resize", () => {
     for (const panel of document.querySelectorAll<HTMLElement>(".popover:popover-open"))
       place(panel);
-  });
-  bindSettingsSheet();
+  }, { signal: events.signal });
+  bindSettingsSheet(events.signal);
   for (const [id, key] of settingInputs) {
     const input = element<HTMLInputElement | HTMLSelectElement>(id);
     input.addEventListener(id === "time" ? "input" : "change", () => {
@@ -208,6 +207,11 @@ export function createHUD({ settings, jump, changed }: { settings: ViewSettings;
       element("notice").textContent = message;
       element("notice").hidden = false;
       toastTimer = setTimeout(() => (element("notice").hidden = true), 5000);
+    },
+    dispose() {
+      clearTimeout(loadingTimer);
+      clearTimeout(toastTimer);
+      events.abort();
     },
   };
 }

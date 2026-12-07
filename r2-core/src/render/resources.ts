@@ -5,6 +5,13 @@ import { ObjectStore } from "../objects/store.ts";
 
 type Extent = [number, number, number];
 const usage = () => GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING;
+
+function requireFile(files: Map<string, ArrayBuffer>, name: string): ArrayBuffer {
+  const buffer = files.get(name);
+  if (!buffer) throw Error("材质包缺少必要文件：" + name);
+  return buffer;
+}
+
 export class GPUWorld extends RegionDirectory {
   readonly info: GPUTexture;
   readonly tree: GPUTexture;
@@ -14,13 +21,13 @@ export class GPUWorld extends RegionDirectory {
     super({ capacityWords });
     this.device = device;
     this.info = device.createTexture({
-      size: SIZE as Extent,
+      size: [...SIZE] as Extent,
       dimension: "3d",
       format: "rgba32uint",
       usage: usage(),
     });
     this.tree = device.createTexture({
-      size: SIZE as Extent,
+      size: [...SIZE] as Extent,
       dimension: "3d",
       format: "r32uint",
       mipLevelCount: this.levels.length,
@@ -32,8 +39,12 @@ export class GPUWorld extends RegionDirectory {
     });
     this.textureBytes -= capacityWords * 4 - this.pool.size;
   }
+
+  /**
+   * [Contract] 1) 区域池动态扩容会销毁旧 GPUBuffer，renderer 通过比较 boundPool !== world.pool 自动重绑 scene;
+   * 2) 分配器字地址在扩容前后保持稳定，已发布目录项无需重定位。
+   */
   protected uploadWords(start: number, words: Uint32Array<ArrayBuffer>) {
-    // Grow the backing store as regions arrive. Allocator addresses stay stable.
     const end = (start + words.length) * 4;
     if (end > this.pool.size) {
       const old = this.pool;
@@ -49,20 +60,25 @@ export class GPUWorld extends RegionDirectory {
     }
     this.device.queue.writeBuffer(this.pool, start * 4, words);
   }
-  protected uploadDirectory(
-    section: boolean,
-    level: number,
-    low: number[],
-    size: number[],
-    data: Uint32Array<ArrayBuffer>,
-  ) {
+
+  protected uploadSections(low: Extent, size: Extent, data: Uint32Array<ArrayBuffer>) {
     this.device.queue.writeTexture(
-      { texture: section ? this.info : this.tree, mipLevel: level, origin: low as Extent },
+      { texture: this.info, mipLevel: 0, origin: low },
       data,
-      { bytesPerRow: size[0] * (section ? 16 : 4), rowsPerImage: size[1] },
-      size as Extent,
+      { bytesPerRow: size[0] * 16, rowsPerImage: size[1] },
+      size,
     );
   }
+
+  protected uploadTreeLevel(level: number, low: Extent, size: Extent, data: Uint32Array<ArrayBuffer>) {
+    this.device.queue.writeTexture(
+      { texture: this.tree, mipLevel: level, origin: low },
+      data,
+      { bytesPerRow: size[0] * 4, rowsPerImage: size[1] },
+      size,
+    );
+  }
+
   dispose() {
     this.info.destroy();
     this.tree.destroy();
@@ -79,14 +95,13 @@ export function objectTextures(device: GPUDevice) {
     usage: usage() | GPUTextureUsage.RENDER_ATTACHMENT,
   });
   const store = new ObjectStore({
-    image(x, y, width, height, pixels, decoded) {
+    image({ x, y, width, height, source }) {
       const dst = { texture: atlas, origin: { x, y } };
-      if (decoded) device.queue.copyExternalImageToTexture({ source: decoded }, dst, [width, height]);
-      else
-        device.queue.writeTexture(dst, pixels as Uint8Array<ArrayBuffer>, { bytesPerRow: width * 4 }, [
-          width,
-          height,
-        ]);
+      if (source.kind === "image") {
+        device.queue.copyExternalImageToTexture({ source: source.image }, dst, [width, height]);
+      } else {
+        device.queue.writeTexture(dst, source.data, { bytesPerRow: width * 4 }, [width, height]);
+      }
     },
     rows(data, height) {
       device.queue.writeTexture({ texture: table }, data, { bytesPerRow: 1024 * 16 }, [1024, height]);
@@ -99,6 +114,11 @@ export function objectTextures(device: GPUDevice) {
   return { store, table, atlas };
 }
 
+/**
+ * [Contract] 1) 二进制文件布局以 assets-utils/MATERIAL_FORMAT.md 为 SSOT;
+ * 2) 任一必要文件缺失立即抛错，异常时自动销毁已创建的全部 GPU 纹理防泄漏;
+ * 3) views 顺序与 renderer bind() 绑定槽位 4..13、15 严格对应。
+ */
 export function materialTextures(
   device: GPUDevice,
   { files, info, catalog }: TextureSet,
@@ -107,11 +127,11 @@ export function materialTextures(
   const made: GPUTexture[] = [];
   function texture(
     format: GPUTextureFormat,
-    levels: { size: number[]; data: Uint8Array<ArrayBuffer> }[],
+    levels: { size: [number, number] | Extent; data: Uint8Array<ArrayBuffer> }[],
     array = false,
   ) {
     const tex = device.createTexture({
-      size: levels[0].size as Extent,
+      size: levels[0].size,
       format,
       mipLevelCount: levels.length,
       usage: usage(),
@@ -122,7 +142,7 @@ export function materialTextures(
         { texture: tex, mipLevel },
         data,
         { bytesPerRow: size[0] * (format.startsWith("rgba32") ? 16 : 4), rowsPerImage: size[1] },
-        size as Extent,
+        size,
       ),
     );
     return tex.createView({ dimension: array ? "2d-array" : "2d" });
@@ -135,12 +155,12 @@ export function materialTextures(
   }
   function atlas(name: string) {
     return texture("rgba8unorm", [
-      { size: [info.atlasWidth, info.atlasHeight], data: new Uint8Array(files.get(name)!) },
+      { size: [info.atlasWidth, info.atlasHeight], data: new Uint8Array(requireFile(files, name)) },
     ]);
   }
   function tiles(name: string, format: GPUTextureFormat) {
-    const src = new Uint8Array(files.get(name)!),
-      levels = [];
+    const src = new Uint8Array(requireFile(files, name)),
+      levels: { size: Extent; data: Uint8Array<ArrayBuffer> }[] = [];
     const depth = Math.ceil(info.layers / 4);
     let offset = 0;
     for (let mip = 0; mip < info.levels; mip++) {
@@ -164,22 +184,25 @@ export function materialTextures(
   }
 
   try {
+    const headersBuf = requireFile(files, "headers.bin");
+    const fastBuf = requireFile(files, "fast.bin");
+    const recordsBuf = requireFile(files, "quad-records.bin");
     const colors = voxelColors({
       info,
       catalog,
-      fast: files.get("fast.bin")!,
+      fast: fastBuf,
       references,
-      records: files.get("quad-records.bin")!,
-      surfaces: files.get("surface-layers.bin")!,
-      surfaceSpecular: files.get("surface-specular.bin")!,
-      atlas: files.get("atlas-color.bin")!,
-      atlasSpecular: files.get("atlas-specular.bin")!,
+      records: recordsBuf,
+      surfaces: requireFile(files, "surface-layers.bin"),
+      surfaceSpecular: requireFile(files, "surface-specular.bin"),
+      atlas: requireFile(files, "atlas-color.bin"),
+      atlasSpecular: requireFile(files, "atlas-specular.bin"),
     });
     const views = [
-      table(files.get("headers.bin")!, "rgba32uint"),
-      table(files.get("fast.bin")!, "rgba32float"),
+      table(headersBuf, "rgba32uint"),
+      table(fastBuf, "rgba32float"),
       table(references, "rgba32uint"),
-      table(files.get("quad-records.bin")!, "rgba32float"),
+      table(recordsBuf, "rgba32float"),
       atlas("atlas-color.bin"),
       atlas("atlas-specular.bin"),
       tiles("surface-layers.bin", "rgba8unorm-srgb"),

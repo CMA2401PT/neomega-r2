@@ -12,7 +12,11 @@ import (
 )
 
 // 规则用例用石头表示完整方块，用下半砖表示只覆盖底面的方块。
-func fixtureFixer() *Fixer {
+func fixtureFixer(t *testing.T) *Fixer {
+	t.Helper()
+	if testStates == nil {
+		t.Skip("设置 NEOMEGA_BLOCK_TABLES 以运行使用版本资源的修复用例")
+	}
 	solid := solidtable.Table{
 		ir.IRBlock("minecraft:stone []").Tidy().Hash():                     0b111111,
 		ir.IRBlock(`minecraft:stone_slab ["type"="bottom"]`).Tidy().Hash(): 1 << 2,

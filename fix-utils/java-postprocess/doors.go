@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"neomega-blocks/ir"
+	"neomega-view-utils/fixer/solidtable"
 )
 
 func doorTarget(block ir.IRBlock) bool {
@@ -16,14 +17,14 @@ func (f *Fixer) doorHalves(view snapshot) map[position]ir.IRBlock {
 	changes := make(map[position]ir.IRBlock)
 	for pos, block := range view.targetBlocks() {
 		states := block.States()
-		side, partnerHalf := 2, "lower"
+		side, partnerHalf := solidtable.Down, "lower"
 		properties := []string{"facing", "open"}
 		if states.CheckKey("half", "lower") {
-			side, partnerHalf = 3, "upper"
+			side, partnerHalf = solidtable.Up, "upper"
 			properties = []string{"hinge"}
 		}
-		partner, _ := neighbour(view.get, pos, side)
-		if partner.NameWithNameSpace() != block.NameWithNameSpace() {
+		partner, exists := neighbour(view.get, pos, side)
+		if !exists || partner.NameWithNameSpace() != block.NameWithNameSpace() {
 			continue
 		}
 		partnerStates := partner.States()
@@ -31,10 +32,11 @@ func (f *Fixer) doorHalves(view snapshot) map[position]ir.IRBlock {
 			continue
 		}
 		for _, property := range properties {
-			value, _ := partnerStates.Get(property)
-			states = states.Set(property, value)
+			if value, found := partnerStates.Get(property); found {
+				states = states.Set(property, value)
+			}
 		}
-		updated := ir.IRBlock(block.NameWithNameSpace() + " " + string(states)).Tidy()
+		updated := withStates(block, states)
 		if updated != block {
 			changes[pos] = updated
 		}

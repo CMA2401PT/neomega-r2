@@ -2,6 +2,7 @@ package fixer
 
 import (
 	"neomega-blocks/ir"
+	"neomega-view-utils/fixer/solidtable"
 )
 
 // 原版 SnowyDirtBlock 只看正上方是否属于 #minecraft:snow 标签。
@@ -22,10 +23,10 @@ func (f *Fixer) snowyGround(view snapshot) map[position]ir.IRBlock {
 	changes := make(map[position]ir.IRBlock)
 	for pos, block := range view.targetBlocks() {
 		states := block.States()
-		above, _ := neighbour(view.get, pos, 3)
+		above, _ := neighbour(view.get, pos, solidtable.Up)
 		snowy := snowBlocks[above.NameWithNameSpace()]
-		states = states.Set("snowy", map[bool]string{true: "true", false: "false"}[snowy])
-		updated := ir.IRBlock(block.NameWithNameSpace() + " " + string(states)).Tidy()
+		states = states.Set("snowy", boolString(snowy))
+		updated := withStates(block, states)
 		if updated != block {
 			changes[pos] = updated
 		}

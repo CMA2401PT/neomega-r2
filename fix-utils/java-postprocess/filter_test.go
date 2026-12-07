@@ -9,7 +9,7 @@ import (
 
 func TestFilteredPassesMatchFullScan(t *testing.T) {
 	// 参考驱动强制每轮逐格取值再筛选，独立验证调色板索引路径与跳过 section 的行为。
-	f := fixtureFixer()
+	f := fixtureFixer(t)
 	full := *f
 	full.passes = make([]pass, len(f.passes))
 	changedByPass := make([]int, len(f.passes))
@@ -131,7 +131,7 @@ func mixedTargetChunk(t *testing.T, pos testChunkPos) Column {
 
 func TestFixWithoutTargetsSharesAllPalettes(t *testing.T) {
 	// 无关 section 连同带有已弃用目标条目的调色板都不应因筛选而复制。
-	f := fixtureFixer()
+	f := fixtureFixer(t)
 	center := make(map[int32]*paletteBlocks)
 	for index, name := range []string{"air", "stone", "mushroom_stem", "oak_fence_gate"} {
 		center[int32(index-2)] =

@@ -8,7 +8,7 @@ import (
 )
 
 func TestFixSectionIncompleteStairs(t *testing.T) {
-	f := fixtureFixer()
+	f := fixtureFixer(t)
 	for _, test := range []struct {
 		name   string
 		source ir.IRBlock
@@ -41,7 +41,7 @@ func TestFixSectionIncompleteStairs(t *testing.T) {
 
 func TestFixCompletesPalettesWithoutChangingInputs(t *testing.T) {
 	// 邻居补全后的朝向参与拐角判断，但调用方仍持有原始调色板。
-	f := fixtureFixer()
+	f := fixtureFixer(t)
 	centerBlocks, northBlocks := palette(airChunk(t)), palette(airChunk(t))
 	pos, northPos := localIndex(8, 8, 0), localIndex(8, 8, 15)
 	centerBlocks.Set(pos, "minecraft:oak_stairs []")
@@ -68,7 +68,7 @@ func TestFixCompletesPalettesWithoutChangingInputs(t *testing.T) {
 }
 
 func TestFixSectionCompletesNeighbourPalette(t *testing.T) {
-	f := fixtureFixer()
+	f := fixtureFixer(t)
 	blocks, north := palette(airChunk(t)), palette(airChunk(t))
 	pos, northPos := localIndex(8, 8, 0), localIndex(8, 8, 15)
 	blocks.Set(pos, stateBlock(t, "oak_stairs", nil))

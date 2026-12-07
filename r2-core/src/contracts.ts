@@ -166,3 +166,46 @@ export interface PreparationCatalog {
   models: Model[];
   fragmentReach: number;
 }
+
+/** r2region 坐标：每格横跨 8×8 个区块（chunk），r2region (x, z) 覆盖方块 [128x, 128x+128)。 */
+export interface RegionCoord {
+  x: number;
+  z: number;
+}
+
+/** 需要近景对象的区域：数据源只提供以 center 为圆心、radius 区块以内的对象。
+ * center 是区块坐标 [x, y, z]（方块坐标除以 16 向下取整）。 */
+export interface ObjectWant extends RegionCoord {
+  center: number[];
+  radius: number;
+}
+
+/** 会话需要的数据集合的变化，只发增减。
+ * regions.add 按离相机由近到远排列；objects.add 对已需要的区域再次出现时，表示圆心或半径变了，需要重新提供。 */
+export interface WantChange {
+  /** 当前远景中心的方块坐标 [x, z]；数据源排队时可以先供给离它近的区域。 */
+  center: number[];
+  regions: { add: RegionCoord[]; remove: RegionCoord[] };
+  objects: { add: ObjectWant[]; remove: RegionCoord[] };
+}
+
+/** 数据源向会话提交数据的入口。只接受当前需要的区域，其余调用被忽略。
+ * 同一区域再次提交就是更新：会话用新内容替换，旧画面保留到新内容准备完成。 */
+export interface WorldSink {
+  /** 区域的方块数据，编码见 r2-core/README.md 的「区域编码」；null 表示这个区域没有方块。 */
+  region(x: number, z: number, data: ArrayBuffer | null): void;
+  /** 按对象原点提交区域快照。移动沿用 key，跨区时更新两区。complete=false 表示稍后还会补齐。 */
+  objects(x: number, z: number, descriptors: ObjectDescriptor[], complete?: boolean): void;
+  /** 区域数据无法提供；会话把区域标成失败，直到它移出又重新需要，或数据源再次提交。 */
+  error(x: number, z: number, error: unknown): void;
+}
+
+/** 世界数据源。会话打开时调用 open，之后用 want 告知需要的区域与近景对象；
+ * 数据源为需要的区域调用 sink.region（以及 sink.objects），可以立即、稍后或在内容变化时重复调用。 */
+export interface DataSource<Sink extends WorldSink = WorldSink> {
+  /** 有原始区域缓存的数据源可在运行中调整其字节预算。 */
+  setRegionCacheBudget?(bytes: number): void;
+  open: (sink: Sink) => void;
+  want(change: WantChange): void;
+  close(): void;
+}

@@ -5,7 +5,7 @@ import (
 )
 
 func TestRedstoneConnections(t *testing.T) {
-	f := fixtureFixer()
+	f := fixtureFixer(t)
 	wire := stateBlock(t, "redstone_wire", map[string]string{
 		"power": "7", "north": "up", "east": "up", "south": "up", "west": "up",
 	})

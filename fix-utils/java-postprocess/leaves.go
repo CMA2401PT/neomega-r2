@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"neomega-blocks/ir"
+	"neomega-view-utils/fixer/solidtable"
 )
 
 func leafTarget(block ir.IRBlock) bool {
@@ -38,7 +39,7 @@ func (f *Fixer) leafDistances(view snapshot) map[position]ir.IRBlock {
 		if distance == 6 {
 			continue
 		}
-		for side := range 6 {
+		for side := range solidtable.Face(6) {
 			delta := sideOffset(side)
 			next := position{x: pos.x + delta.x, y: pos.y + delta.y, z: pos.z + delta.z}
 			if _, found := leaves[next]; !found {
@@ -59,13 +60,13 @@ func (f *Fixer) leafDistances(view snapshot) map[position]ir.IRBlock {
 		distance, covered := distances[pos]
 		if !covered {
 			distance = 7
-			// 边缘可能有区块外的原木，留到游戏加载后重算以免误掉落。
-			if pos.x < view.bounds.Min[0]+6 || pos.x >= view.bounds.Max[0]-6 || pos.z < view.bounds.Min[1]+6 || pos.z >= view.bounds.Max[1]-6 {
+			// 边缘可能有区块外的原木，留到游戏加载后重算以免误掉落；空范围不误判为边界。
+			if view.bounds.valid() && (pos.x < view.bounds.Min[0]+6 || pos.x >= view.bounds.Max[0]-6 || pos.z < view.bounds.Min[1]+6 || pos.z >= view.bounds.Max[1]-6) {
 				distance = 6
 			}
 		}
 		states := block.States().Set("distance", strconv.Itoa(distance))
-		updated := ir.IRBlock(block.NameWithNameSpace() + " " + string(states)).Tidy()
+		updated := withStates(block, states)
 		if updated != block {
 			changes[pos] = updated
 		}

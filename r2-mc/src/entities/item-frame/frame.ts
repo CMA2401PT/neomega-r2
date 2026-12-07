@@ -1,5 +1,5 @@
 import type { MeshRecipe, TriangleMesh, Vec3 } from "neomega-r2-core";
-import type { EntityRenderer } from "../entities.ts";
+import type { EntityRenderer } from "../types.ts";
 import { appendItemModel, displayedModel } from "../../items/items.ts";
 import type { MinecraftAssets } from "../../contracts.ts";
 import model from "./model.json" with { type: "json" };

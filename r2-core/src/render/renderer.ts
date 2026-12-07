@@ -1,57 +1,43 @@
 /// <reference types="@webgpu/types" />
 import {
-  frameExposure,
-  sampleCell,
   type CaptureOptions,
   type RenderOptions,
   type RendererOptions,
   type Tier,
 } from "./options.ts";
-import type { Camera, FrameOutput, PickResult } from "../contracts.ts";
-import { cameraBasis, cameraRay, cameraSpan } from "./camera.ts";
+import type { Camera, FrameOutput } from "../contracts.ts";
 import { hasVisibleAnimation } from "./animation.ts";
 import { loadTextureSet, type TextureSet } from "./textures.ts";
 import { GPUWorld, materialTextures, objectTextures } from "./resources.ts";
-import { MAX_REGION_POOL_WORDS, mod, SIZE } from "./region-directory.ts";
+import { MAX_REGION_POOL_WORDS } from "./region-directory.ts";
 import { displayPipelines, frameFilm, group, readTexture, vertex } from "./film.ts";
+import { createPipelineLayouts, programKey, ProgramRegistry, type Program } from "./programs.ts";
+import { packFrameUniforms, type FrameParams } from "./uniforms.ts";
+import { pickPixel, type PickPixelOptions } from "./pick.ts";
+import {
+  createCaptureSession,
+  type CaptureSession,
+  type TracePartArgs,
+  type TracePartResult,
+  type TraceTarget,
+} from "./capture.ts";
 
-declare const R2_SHADERS: Record<string, string> | undefined;
+export type { CaptureSession };
 
-type Program = Tier | "photo" | "basic-pick" | "voxel-pick";
-type Ray = { slots: string[] } & (
-  | { kind: "render"; pipeline: GPURenderPipeline }
-  | {
-      kind: "compute";
-      pipeline: GPUComputePipeline;
-      retry: GPUComputePipeline;
-      groupWidth: number;
-      groupHeight: number;
-    }
-);
 type Film = ReturnType<typeof frameFilm>;
 // 780M 在文明裂痕的 700×500 整帧可持续累积，更大的画幅沿用拍照的图块尺寸。
 const FULL_SAMPLE_PIXELS = 700 * 500;
 const TILE_SIZE = 256;
-type Frame = RenderOptions & {
-  bounces?: number;
-  jitter?: number[];
-  pickPixel?: number[];
-  writeDepth?: boolean;
-  tileOrigin?: [number, number];
-};
-
-export interface CaptureSession {
-  readonly samples: number;
-  readonly complete: boolean;
-  readonly frame: FrameOutput | null;
-  step(): void;
-  dispose(): void;
-}
+const ZERO_ORIGIN = [0, 0, 0];
 
 /** 创建纯离屏 WebGPU 射线渲染核心；每帧产出颜色纹理与可选深度纹理。 */
-export async function createRenderer(
-  { tier: initial = "shading", depthOutput = false, assets = "/r2/assets/", readResource, onProgress }: RendererOptions = {},
-) {
+export async function createRenderer({
+  tier: initial = "shading",
+  depthOutput = false,
+  assets = "/r2/assets/",
+  readResource,
+  onProgress,
+}: RendererOptions = {}) {
   const adapter = await navigator.gpu?.requestAdapter();
   if (!adapter)
     throw Error(
@@ -68,145 +54,54 @@ export async function createRenderer(
     requiredLimits: { maxStorageBufferBindingSize: poolLimit, maxBufferSize: poolLimit },
     requiredFeatures: adapter.features.has("timestamp-query") ? ["timestamp-query"] : [],
   });
+
   try {
     let fatal = "",
       disposed = false;
     let notifyFailure!: (message: string) => void;
-    const failure = new Promise<string>((resolve) => { notifyFailure = resolve; });
+    const failure = new Promise<string>((resolve) => {
+      notifyFailure = resolve;
+    });
     function fail(message: string) {
       if (disposed || fatal) return;
       fatal = message;
       notifyFailure(message);
     }
-    device.lost.then((info) => {
-      fail("WebGPU 设备连接中断。" + (info.message || info.reason));
-    });
-    device.addEventListener("uncapturederror", (e) => {
-      fail("WebGPU 绘制出错。" + e.error.message);
-    });
-    const rayStages = GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE;
-    const layout: GPUBindGroupLayoutEntry[] = [
-      { binding: 0, visibility: rayStages, buffer: { type: "uniform" } },
-      { binding: 3, visibility: rayStages, buffer: { type: "read-only-storage" } },
-      { binding: 14, visibility: rayStages, sampler: { type: "filtering" } },
-    ];
-    for (const binding of [1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17]) {
-      const integer = [1, 2, 4, 6].includes(binding),
-        unfiltered = [5, 7, 15, 16].includes(binding);
-      layout.push({
-        binding,
-        visibility: rayStages,
-        texture: {
-          viewDimension: binding <= 2 ? "3d" : [10, 11, 13].includes(binding) ? "2d-array" : "2d",
-          sampleType: integer ? "uint" : unfiltered ? "unfilterable-float" : "float",
-        },
-      });
-    }
-    const sceneLayout = device.createBindGroupLayout({ entries: layout });
-    const historyLayout = device.createBindGroupLayout({
-      entries: [
-        { binding: 0, visibility: rayStages, texture: { sampleType: "unfilterable-float" } },
-        { binding: 1, visibility: rayStages, storageTexture: { format: "r32float", access: "write-only" } },
-      ],
-    });
-    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [sceneLayout, historyLayout] });
-    const outputLayout = device.createBindGroupLayout({
-      entries: [
-        {
-          binding: 0,
-          visibility: GPUShaderStage.COMPUTE,
-          storageTexture: { format: "rgba32float", access: "write-only" },
-        },
-        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
-      ],
-    });
-    const computeLayout = device.createPipelineLayout({
-      bindGroupLayouts: [sceneLayout, historyLayout, outputLayout],
-    });
+    device.lost.then((info) => fail("WebGPU 设备连接中断。" + (info.message || info.reason)));
+    device.addEventListener("uncapturederror", (e) => fail("WebGPU 绘制出错。" + e.error.message));
+
+    const layouts = createPipelineLayouts(device);
+    const vert = device.createShaderModule({ code: vertex });
+    const programs = new ProgramRegistry(device, vert, layouts);
     let outputs = new WeakMap<GPUTextureView, GPUBindGroup>();
     let retryMask: GPUBuffer | undefined;
-    const vert = device.createShaderModule({ code: vertex });
-    const programs = new Map<Program, Ray>(),
-      jobs = new Map<Program, Promise<void>>();
-    async function shaderSource(name: string): Promise<string> {
-      if (typeof R2_SHADERS !== "undefined" && Object.hasOwn(R2_SHADERS, name)) return R2_SHADERS[name];
-      const r = await fetch(new URL(name, import.meta.url));
-      if (!r.ok) throw Error("无法加载 " + name);
-      return r.text();
-    }
-    async function compileProgram(tier: Program): Promise<void> {
-      if (programs.has(tier)) return;
-      let job = jobs.get(tier);
-      if (!job) {
-        job = (async () => {
-          const name = tier + ".wgsl";
-          const code = await shaderSource(name),
-            slots = code
-              .match(/^\/\/ Uniform slots: (.*)$/m)?.[1]
-              .trim()
-              .split(",");
-          if (!slots) throw Error("无效的 R2 着色器 " + name);
-          const module = device.createShaderModule({ code });
-          if (tier === "shading" || tier === "accumulation" || tier === "photo") {
-            const size = /@workgroup_size\((\d+),\s*(\d+),\s*1\)/.exec(code);
-            if (!size) throw Error("着色器缺少工作组尺寸 " + tier);
-            const makePipeline = (module: GPUShaderModule, label: string) =>
-              device.createComputePipelineAsync({
-                label,
-                layout: computeLayout,
-                compute: { module, entryPoint: "main" },
-              });
-            const [pipeline, retry] = await Promise.all([
-              makePipeline(module, tier),
-              shaderSource(tier + "-retry.wgsl").then((code) =>
-                makePipeline(device.createShaderModule({ code }), tier + "-retry"),
-              ),
-            ]);
-            programs.set(tier, {
-              kind: "compute",
-              pipeline,
-              retry,
-              slots,
-              groupWidth: Number(size[1]),
-              groupHeight: Number(size[2]),
-            });
-            return;
-          }
-          const pipeline = await device.createRenderPipelineAsync({
-            label: tier,
-            layout: pipelineLayout,
-            vertex: { module: vert, entryPoint: "vert" },
-            fragment: {
-              module,
-              entryPoint: "main",
-              targets: [{ format: "rgba32float" }],
-            },
-          });
-          programs.set(tier, { kind: "render", pipeline, slots });
-        })().finally(() => jobs.delete(tier));
-        jobs.set(tier, job);
-      }
-      return job;
-    }
+
     await onProgress?.({ index: 1, total: 3, label: "正在编译 WebGPU " + initial + " 着色器…" });
-    const keyFor = (tier: Tier, purpose?: "photo"): Program =>
-      purpose === "photo" && tier === "accumulation" ? "photo" : tier;
-    const compile = (tier: Tier, purpose?: "photo") => compileProgram(keyFor(tier, purpose));
+    const compile = (tier: Tier, purpose?: "photo") => programs.compile(programKey(tier, purpose));
     await compile(initial);
+
     await onProgress?.({ index: 2, total: 3, label: "正在加载材质与方块模型…" });
-    const baseURL = new URL(assets, document.baseURI);
-    const readMaterial = readResource ?? (async (name: string) => {
-      const response = await fetch(new URL(name, baseURL));
-      if (!response.ok) throw Error("无法加载材质 " + name + "：" + response.status);
-      return response;
-    });
+    const readMaterial =
+      readResource ??
+      (() => {
+        const base = typeof document !== "undefined" ? document.baseURI : globalThis.location?.href;
+        const baseURL = base ? new URL(assets, base) : new URL(assets);
+        return async (name: string) => {
+          const response = await fetch(new URL(name, baseURL));
+          if (!response.ok) throw Error("无法加载材质 " + name + "：" + response.status);
+          return response;
+        };
+      })();
+
     const set = await loadTextureSet(readMaterial),
-      { catalog, states } = set,
-      references = set.files.get("quad-references.bin")!;
+      { catalog, states } = set;
+    const references = set.files.get("quad-references.bin");
+    if (!references) throw Error("材质包缺少必要文件：quad-references.bin");
     let materials = materialTextures(device, set, references),
       objects = objectTextures(device),
       generation = 0,
       world: GPUWorld | null = null;
+
     await onProgress?.({ index: 3, total: 3, label: "正在准备 WebGPU 绘制缓冲区…" });
     const fx = await displayPipelines(device, vert),
       sampler = device.createSampler({ minFilter: "nearest", magFilter: "nearest", mipmapFilter: "linear" });
@@ -214,6 +109,7 @@ export async function createRenderer(
       size: 1024,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
+    const uniformScratch = new Float32Array(256);
     const emptyInfo = device.createTexture({
       size: [1, 1, 1],
       dimension: "3d",
@@ -233,10 +129,14 @@ export async function createRenderer(
       usage: GPUTextureUsage.TEXTURE_BINDING,
     });
     // 只输出颜色、拾取或抓取时共用这个占位绑定，着色器跳过深度写入。
-    const unusedDepth = device.createTexture({
-      size: [1, 1], format: "r32float", usage: GPUTextureUsage.STORAGE_BINDING,
-    }).createView();
-    const pickHistory = group(device, historyLayout, [[0, emptyHistory.createView()], [1, unusedDepth]]);
+    const unusedDepth = device
+      .createTexture({ size: [1, 1], format: "r32float", usage: GPUTextureUsage.STORAGE_BINDING })
+      .createView();
+    const pickHistory = group(device, layouts.historyLayout, [
+      [0, emptyHistory.createView()],
+      [1, unusedDepth],
+    ]);
+
     let boundPool: GPUBuffer;
     function bind() {
       boundPool = world?.pool ?? emptyPool;
@@ -250,26 +150,29 @@ export async function createRenderer(
         [17, objects.atlas.createView()],
       ];
       materials.views.forEach((v, i) => pairs.push([i === 10 ? 15 : i + 4, v]));
-      return group(device, sceneLayout, pairs);
+      return group(device, layouts.sceneLayout, pairs);
     }
+
     let scene = bind(),
       waterTime = 0,
       film: Film | undefined,
-      samples = 0;
-    let pendingFrame = false,
+      samples = 0,
+      pendingFrame = false,
       epoch = 0,
-      frameRevision = 0;
-    let sampleGeneration = 0;
+      frameRevision = 0,
+      sampleGeneration = 0;
     let tileProgress: { done: number; total: number } | null = null;
+    let currentFrame: FrameOutput | null = null;
+    let frameDone: Promise<void> = Promise.resolve();
+    let waitingSince: number | null = null;
+    let latestWork: Promise<void> | undefined;
+
     function cancelAccumulation() {
       sampleGeneration++;
       samples = 0;
       tileProgress = null;
     }
-    let frameDone: Promise<void> = Promise.resolve();
-    let waitingSince: number | null = null;
-    let latestWork: Promise<void> | undefined;
-    // 渲染中的等待与设备丢失是两种状态。驱动还没给出结果时，界面仍可说明正在等哪次提交。
+
     function waitForDraw(): Promise<void> {
       const work = device.queue.onSubmittedWorkDone();
       latestWork = work;
@@ -278,6 +181,7 @@ export async function createRenderer(
         if (latestWork === work) waitingSince = null;
       });
     }
+
     const times: number[] = [];
     const queries = device.features.has("timestamp-query")
       ? device.createQuerySet({ type: "timestamp", count: 2 })
@@ -286,64 +190,36 @@ export async function createRenderer(
       epoch++;
       times.length = 0;
     }
-    function prepare(camera: Camera, tier: Program, o: Frame, history: boolean, sampleIndex = 0) {
+
+    function prepare(camera: Camera, program: Program, o: FrameParams, history: boolean, sampleIndex = 0): number {
       if (boundPool !== (world?.pool ?? emptyPool)) scene = bind();
       if (fatal) throw Error(fatal);
-      const ray = programs.get(tier)!;
-      const { right, up, forward } = cameraBasis(camera),
-        origin = world?.origin ?? [0, 0, 0],
-        sun = o.sun ?? [0.45, 0.62, 0.3],
-        length = Math.hypot(...sun);
-      const values: Record<string, number | number[]> = {
-        uCamera: camera.position.map((v, i) => v - origin[i]),
-        uRight: right,
-        uUp: up,
-        uForward: forward,
-        uSpan: cameraSpan(camera),
-        uOrtho: +(camera.ortho !== undefined),
-        uSize: world?.size ?? [0, 0, 0],
-        uHasWorld: +!!world,
-        uViewport: [o.width, o.height],
-        uFrame: sampleIndex,
-        uSun: sun.map((v) => v / length),
-        uSunColor: o.sunColor ?? [1, 1, 1],
-        uAutoSunColor: +(o.autoSunColor ?? true),
-        uDirectLight: o.directLight ?? [1, 1, 1],
-        uSkyLight: o.skyLight ?? [1, 1, 1],
-        uAirExtinction: o.airExtinction ?? 0,
-        uSolarHaze: +(o.solarHaze ?? false),
-        uCloudShadows: +(o.cloudShadows ?? false),
-        uWorldOrigin: origin,
-        uDirectoryOffset: [mod(origin[0], SIZE[0] * 16), 0, mod(origin[2], SIZE[2] * 16)],
-        uOcean: +(o.ocean !== undefined),
-        uOceanHeight: (o.ocean ?? 0) - origin[1],
-        uTime: o.time ?? 0,
-        uPicking: +!!o.pickPixel,
-        uPickPixel: o.pickPixel ?? [0, 0],
-        uWater: catalog.water,
-        uWaterGroup: catalog.models[catalog.water].group,
-        uFragments: +(o.fragments !== false),
-        uHierarchy: +(o.hierarchy !== false),
-        uObjectsEnabled: +(o.objects !== false && objects.store.enabled !== false),
-        uDebug: o.debug ?? 0,
-        uBounces: o.bounces ?? 1,
-        uJitter: o.jitter ?? [0, 0, 1],
-        uFog: o.fog ?? (world ? Math.min(world.size[0], world.size[2]) / 2 : 1e9),
-      };
-      const data = new Float32Array(256);
-      ray.slots.forEach((name, i) => {
-        const v = values[name] ?? 0;
-        data.set(typeof v === "number" ? [v] : v, i * 4);
-      });
-      if (o.tileOrigin) data.set(o.tileOrigin, 62 * 4);
-      data[252] = +history;
-      data[253] = Number(o.writeDepth ?? false);
-      device.queue.writeBuffer(frameBuffer, 0, data);
-      return frameExposure(sun[1] / length, o.exposureEV, o.autoExposure);
+      const ray = programs.get(program);
+      const exposure = packFrameUniforms(
+        uniformScratch,
+        ray.slots,
+        camera,
+        o,
+        {
+          worldOrigin: world?.origin ?? ZERO_ORIGIN,
+          worldSize: world?.size ?? ZERO_ORIGIN,
+          hasWorld: !!world,
+          catalog,
+          objectsEnabled: objects.store.enabled !== false,
+        },
+        history,
+        sampleIndex,
+      );
+      device.queue.writeBuffer(frameBuffer, 0, uniformScratch);
+      return exposure;
     }
-    type Target = { hdr: GPUTextureView; history: GPUBindGroup; width: number; height: number };
-    function trace(enc: GPUCommandEncoder, tier: Program, target: Target, tile?: number[], timer = false) {
-      const ray = programs.get(tier)!;
+
+    /**
+     * [Contract] 1) 计算档位执行两遍（cube pass 写 retryMask，retry pass 补画非立方体），须与 dispatch.comp 工作组尺寸一致;
+     * 2) retryMask 扩容时重建 WeakMap<GPUTextureView, GPUBindGroup> 绑定。
+     */
+    function trace(enc: GPUCommandEncoder, program: Program, target: TraceTarget, tile?: number[], timer = false) {
+      const ray = programs.get(program);
       const timestampWrites =
         timer && queries ? { querySet: queries, beginningOfPassWriteIndex: 0 } : undefined;
       if (ray.kind === "compute") {
@@ -361,7 +237,7 @@ export async function createRenderer(
         enc.clearBuffer(retryMask, 0, bytes);
         let output = outputs.get(target.hdr);
         if (!output) {
-          output = group(device, outputLayout, [
+          output = group(device, layouts.outputLayout, [
             [0, target.hdr],
             [1, { buffer: retryMask }],
           ]);
@@ -380,7 +256,7 @@ export async function createRenderer(
         }
         return;
       }
-      const p = enc.beginRenderPass({
+      const pass = enc.beginRenderPass({
         colorAttachments: [
           {
             view: target.hdr,
@@ -391,95 +267,44 @@ export async function createRenderer(
         ],
         timestampWrites,
       });
-      p.setPipeline(ray.pipeline);
-      p.setBindGroup(0, scene);
-      p.setBindGroup(1, target.history);
-      if (tile) p.setScissorRect(tile[0], tile[1], tile[2], tile[3]);
-      p.draw(3);
-      p.end();
+      pass.setPipeline(ray.pipeline);
+      pass.setBindGroup(0, scene);
+      pass.setBindGroup(1, target.history);
+      if (tile) pass.setScissorRect(tile[0], tile[1], tile[2], tile[3]);
+      pass.draw(3);
+      pass.end();
     }
-    let currentFrame: FrameOutput | null = null;
-    // 抓取和交互使用同一图块原点、边缘裁剪和射线路径。每次只编码一块，
-    // 由调用方提交并等待 GPU，最后一块才合成完整画面。
-    function tracePart(
-      camera: Camera,
-      program: Program,
-      o: Frame,
-      history: boolean,
-      sample: number,
-      target: Target,
-      tile: number | null,
+
+    function tracePart({
+      camera,
+      program,
+      frame,
+      history,
+      sample,
+      target,
+      tile,
       timer = false,
-    ) {
+    }: TracePartArgs): TracePartResult {
       let bounds: number[] | undefined;
       let total = 1;
+      let effective = frame;
       if (tile !== null) {
         const columns = Math.ceil(target.width / TILE_SIZE);
         total = columns * Math.ceil(target.height / TILE_SIZE);
-        const x = (tile % columns) * TILE_SIZE, y = Math.floor(tile / columns) * TILE_SIZE;
+        const x = (tile % columns) * TILE_SIZE,
+          y = Math.floor(tile / columns) * TILE_SIZE;
         bounds = [x, y, Math.min(TILE_SIZE, target.width - x), Math.min(TILE_SIZE, target.height - y)];
-        o = { ...o, tileOrigin: [x, y] };
+        effective = { ...frame, tileOrigin: [x, y] };
       }
-      const exposure = prepare(camera, program, o, history, sample);
+      const exposure = prepare(camera, program, effective, history, sample);
       const enc = device.createCommandEncoder();
       trace(enc, program, target, bounds, timer);
       return { enc, exposure, total, last: (tile ?? 0) + 1 === total };
     }
-    function submitFrame(camera: Camera, o: RenderOptions) {
-      const tier = o.accumulate ? "accumulation" : (o.tier ?? "shading");
-      if (fatal) throw Error(fatal);
-      if (!o.accumulate || film?.width !== o.width || film?.height !== o.height) cancelAccumulation();
-      // 每次只接受一张交互画面。GPU 忙时让宿主继续处理输入，下次绘制直接取最新相机。
-      if (!programs.has(tier) || pendingFrame) return false;
-      const writeDepth = !o.accumulate && (o.depthOutput ?? depthOutput);
-      if (!film || film.width !== o.width || film.height !== o.height) {
-        film?.dispose();
-        currentFrame = null;
-        film = frameFilm(device, fx, historyLayout, o.width, o.height, unusedDepth);
-        resetTiming();
-      }
-      if (writeDepth) film.enableDepth();
-      if (!o.accumulate) waterTime = o.time ?? 0;
-      objects.store.update(o.time ?? 0, world?.origin ?? [0, 0, 0]);
-      const stamp = sampleGeneration;
-      const tiled = !!o.accumulate && film.width * film.height > FULL_SAMPLE_PIXELS;
-      const currentFilm = film, target = film.next(), sample = samples;
-      const timingEpoch = epoch, opts = { ...o, time: waterTime, writeDepth };
-      const view = { ...camera, position: camera.position.slice() };
-      async function renderLoop(): Promise<void> {
-        for (let tile = 0; ; tile++) {
-          const { enc, exposure, total, last } = tracePart(
-            view, tier, opts, sample > 0, sample, target, tiled ? tile : null, tile === 0,
-          );
-          if (tiled) tileProgress = { done: tile, total };
-          if (last) {
-            currentFilm.composite(enc, exposure, !!o.debug, queries);
-            submitTimedFrame(enc, timingEpoch);
-            const depth = o.accumulate ? (currentFrame?.depth ?? null) : (writeDepth ? currentFilm.depth : null);
-            currentFrame = {
-              color: currentFilm.color,
-              depth,
-              width: currentFilm.width,
-              height: currentFilm.height,
-              revision: ++frameRevision,
-            };
-          } else device.queue.submit([enc.finish()]);
-          await waitForDraw();
-          if (disposed || fatal || stamp !== sampleGeneration) return;
-          if (last) {
-            if (o.accumulate) samples++;
-            tileProgress = null;
-            return;
-          }
-        }
-      }
-      pendingFrame = true;
-      frameDone = renderLoop().finally(() => { pendingFrame = false; });
-      frameDone.catch((error) => fail("WebGPU 绘制中断。" + String(error)));
-      return true;
-    }
+
     function submitTimedFrame(enc: GPUCommandEncoder, stamp: number) {
-      let read: GPUBuffer | undefined, resolve: GPUBuffer | undefined;
+      let read: GPUBuffer | undefined,
+        resolve: GPUBuffer | undefined;
       if (queries) {
         resolve = device.createBuffer({
           size: 16,
@@ -501,6 +326,7 @@ export async function createRenderer(
               if (times.length > 240) times.shift();
             }
           })
+          // 设备丢失或提前 dispose 时计时读回可安全忽略，不影响主绘制路径。
           .catch(() => {})
           .finally(() => {
             buffer.destroy();
@@ -508,6 +334,77 @@ export async function createRenderer(
           });
       }
     }
+
+    /**
+     * [Contract] 1) 未编译 tier 立即抛错（不与 pendingFrame 背压混淆）;
+     * 2) 同时仅允许 1 帧交互在途，GPU 忙时返回 false; 3) sampleGeneration 守卫累积取消竞态。
+     */
+    function submitFrame(camera: Camera, o: RenderOptions): boolean {
+      const tier: Program = o.accumulate ? "accumulation" : (o.tier ?? "shading");
+      if (fatal) throw Error(fatal);
+      if (!programs.has(tier)) throw Error(`渲染档位尚未编译：${tier}，请先调用 renderer.compile()`);
+      if (!o.accumulate || film?.width !== o.width || film?.height !== o.height) cancelAccumulation();
+      if (pendingFrame) return false;
+      const writeDepth = !o.accumulate && (o.depthOutput ?? depthOutput);
+      if (!film || film.width !== o.width || film.height !== o.height) {
+        film?.dispose();
+        currentFrame = null;
+        film = frameFilm(device, fx, layouts.historyLayout, o.width, o.height, unusedDepth);
+        resetTiming();
+      }
+      if (writeDepth) film.enableDepth();
+      if (!o.accumulate) waterTime = o.time ?? 0;
+      objects.store.update(o.time ?? 0, world?.origin ?? ZERO_ORIGIN);
+      const stamp = sampleGeneration;
+      const tiled = !!o.accumulate && film.width * film.height > FULL_SAMPLE_PIXELS;
+      const currentFilm = film,
+        target = film.next(),
+        sample = samples;
+      const timingEpoch = epoch,
+        opts: FrameParams = { ...o, time: waterTime, writeDepth };
+      const view = { ...camera, position: camera.position.slice() };
+      async function renderLoop(): Promise<void> {
+        for (let tile = 0; ; tile++) {
+          const { enc, exposure, total, last } = tracePart({
+            camera: view,
+            program: tier,
+            frame: opts,
+            history: sample > 0,
+            sample,
+            target,
+            tile: tiled ? tile : null,
+            timer: tile === 0,
+          });
+          if (tiled) tileProgress = { done: tile, total };
+          if (last) {
+            currentFilm.composite(enc, exposure, !!o.debug, queries);
+            submitTimedFrame(enc, timingEpoch);
+            const depth = o.accumulate ? (currentFrame?.depth ?? null) : writeDepth ? currentFilm.depth : null;
+            currentFrame = {
+              color: currentFilm.color,
+              depth,
+              width: currentFilm.width,
+              height: currentFilm.height,
+              revision: ++frameRevision,
+            };
+          } else device.queue.submit([enc.finish()]);
+          await waitForDraw();
+          if (disposed || fatal || stamp !== sampleGeneration) return;
+          if (last) {
+            if (o.accumulate) samples++;
+            tileProgress = null;
+            return;
+          }
+        }
+      }
+      pendingFrame = true;
+      frameDone = renderLoop().finally(() => {
+        pendingFrame = false;
+      });
+      frameDone.catch((error) => fail("WebGPU 绘制中断。" + String(error)));
+      return true;
+    }
+
     function render(camera: Camera, o: RenderOptions & { synchronize: true }): Promise<boolean>;
     function render(camera: Camera, o: RenderOptions & { synchronize?: false }): boolean;
     function render(camera: Camera, o: RenderOptions): boolean | Promise<boolean>;
@@ -524,6 +421,7 @@ export async function createRenderer(
       }
       return submitFrame(camera, o);
     }
+
     // 模型片段在烘焙时获得独立编号，片段偏移用于把跨格命中还原到所属方块。
     const fragmentOffsets = new Map<number, number[]>();
     function indexFragments() {
@@ -532,146 +430,43 @@ export async function createRenderer(
         for (const part of model.fragments ?? []) fragmentOffsets.set(part.model, part.offset);
     }
     indexFragments();
-    async function pick(
-      camera: Camera,
-      pixel: { width: number; height: number; x: number; y: number; objects?: boolean; voxel?: boolean },
-    ): Promise<PickResult | null> {
-      const tier =
-        !pixel.voxel && (pixel.objects || programs.has("basic") || programs.has("shading") || programs.has("accumulation"))
-          ? "basic-pick"
-          : "voxel-pick";
-      await compileProgram(tier);
-      const target = device.createTexture({
-        size: [1, 1],
-        format: "rgba32float",
-        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
-      });
-      try {
-        // 宿主可以在两帧之间移动对象并立即拾取，位姿应当与当前空间目录使用同一世界原点。
-        if (pixel.objects) objects.store.update(waterTime, world?.origin ?? [0, 0, 0]);
-        prepare(
-          camera,
-          tier,
-          {
-            ...pixel,
-            objects: pixel.objects ?? false,
-            pickPixel: [Math.floor(pixel.x) + 0.5, pixel.height - Math.floor(pixel.y) - 0.5],
-          },
-          false,
-        );
-        const enc = device.createCommandEncoder();
-        trace(enc, tier, { hdr: target.createView(), history: pickHistory, width: 1, height: 1 });
-        device.queue.submit([enc.finish()]);
-        const ray = cameraRay(camera, { ...pixel, x: Math.floor(pixel.x), y: Math.floor(pixel.y) });
-        const objectVersion = objects.store.version;
-        const worldVersion = generation;
-        const hit = new Float32Array((await readTexture(device, target, 16)).buffer);
-        if (hit[0] < 0 || generation !== worldVersion) return null;
-        const [, x, y, owner] = hit;
-        const z = 1 - Math.abs(x) - Math.abs(y);
-        const t = Math.max(0, -z);
-        const normal = [x + (x >= 0 ? -t : t), y + (y >= 0 ? -t : t), z];
-        const length = Math.hypot(...normal);
-        for (let i = 0; i < 3; i++) normal[i] /= length;
-        if (owner > 0) {
-          if (objects.store.version !== objectVersion) return null;
-          for (const object of objects.store.objects.values()) {
-            if (object.slots.some(part => part.slot === owner - 1))
-              return { objectKey: object.descriptor.key, position: object.descriptor.position.map(Math.floor), normal };
-          }
-          return null;
-        }
-        const offset = fragmentOffsets.get(-owner);
-        return {
-          position: ray.origin.map((v, i) =>
-            Math.floor(v + ray.direction[i] * hit[0] - normal[i] * 0.002) - (offset?.[i] ?? 0),
-          ),
-          normal,
-        };
-      } finally {
-        target.destroy();
-      }
-    }
-    function createCapture(camera: Camera, o: CaptureOptions): CaptureSession {
-      const { width, height, tier = "accumulation" } = o;
-      const program = keyFor(tier, (o.bounces ?? 4) === 1 ? undefined : "photo");
-      let compileError: unknown;
-      if (!programs.has(program))
-        void compileProgram(program).catch((error) => {
-          compileError = error;
-        });
-      const f = frameFilm(device, fx, historyLayout, width, height, unusedDepth),
-        view = { ...camera, position: camera.position.slice() },
-        grid = Math.max(1, Math.round(o.supersample ?? 1)),
-        total = tier === "accumulation" ? Infinity : grid * grid;
-      let done = 0,
-        tile = 0,
-        pending = false,
-        closed = false,
-        revision = 0,
-        captureFrame: FrameOutput | null = null,
-        target: Target;
-      return {
-        get samples() {
-          return done;
+
+    const pick = (camera: Camera, pixel: PickPixelOptions) =>
+      pickPixel(
+        {
+          device,
+          programs,
+          pickHistory,
+          fragmentOffsets,
+          getObjects: () => objects.store,
+          getWorldOrigin: () => world?.origin ?? ZERO_ORIGIN,
+          getWaterTime: () => waterTime,
+          getGeneration: () => generation,
+          prepare,
+          trace,
         },
-        get complete() {
-          return done >= total;
+        camera,
+        pixel,
+      );
+
+    const createCapture = (camera: Camera, o: CaptureOptions) =>
+      createCaptureSession(
+        {
+          device,
+          fx,
+          historyLayout: layouts.historyLayout,
+          unusedDepth,
+          programs,
+          getObjects: () => objects.store,
+          getWorldOrigin: () => world?.origin ?? ZERO_ORIGIN,
+          tracePart,
+          waitForDraw,
+          fail,
         },
-        get frame() {
-          return captureFrame;
-        },
-        step() {
-          if (compileError) throw compileError;
-          if (closed || pending || done >= total || !programs.has(program)) return;
-          if (!tile) {
-            target = f.next();
-            objects.store.update(o.time ?? 0, world?.origin ?? [0, 0, 0]);
-          }
-          const jitter = sampleCell(done, grid);
-          const part = tracePart(
-            view,
-            program,
-            { ...o, tier: undefined, bounces: o.bounces ?? 4, jitter },
-            done > 0,
-            done,
-            target,
-            tile++,
-          );
-          const { enc, last, exposure } = part;
-          if (last) f.composite(enc, exposure, false);
-          device.queue.submit([enc.finish()]);
-          pending = true;
-          waitForDraw().then(
-            () => {
-              pending = false;
-              if (last) {
-                done++;
-                tile = 0;
-                if (!closed) {
-                  captureFrame = {
-                    color: f.color,
-                    depth: null,
-                    width: f.width,
-                    height: f.height,
-                    revision: ++revision,
-                  };
-                }
-              }
-            },
-            (error) => {
-              closed = true;
-              fail("WebGPU 离屏采样中断。" + String(error));
-            },
-          );
-        },
-        dispose() {
-          closed = true;
-          captureFrame = null;
-          f.dispose();
-        },
-      };
-    }
+        camera,
+        o,
+      );
+
     function clear() {
       currentFrame = null;
       world?.dispose();
@@ -682,15 +477,23 @@ export async function createRenderer(
       cancelAccumulation();
       resetTiming();
     }
+
     const readyError = await device.queue.onSubmittedWorkDone().then(() => fatal);
     if (readyError) throw Error(readyError);
+
     return {
       device,
       failure,
       cancelAccumulation,
-      get frame() { return currentFrame; },
-      get tileProgress() { return tileProgress; },
-      get waitingSince() { return waitingSince; },
+      get frame() {
+        return currentFrame;
+      },
+      get tileProgress() {
+        return tileProgress;
+      },
+      get waitingSince() {
+        return waitingSince;
+      },
       maxTextureSize: device.limits.maxTextureDimension2D,
       catalog,
       states,
@@ -698,8 +501,8 @@ export async function createRenderer(
       render,
       pick,
       createCapture,
-      ready: (tier: Tier, purpose?: "photo") => programs.has(keyFor(tier, purpose)),
-      compiling: (tier: Tier, purpose?: "photo") => jobs.has(keyFor(tier, purpose)),
+      ready: (tier: Tier, purpose?: "photo") => programs.has(programKey(tier, purpose)),
+      compiling: (tier: Tier, purpose?: "photo") => programs.isCompiling(programKey(tier, purpose)),
       get objects() {
         return objects.store;
       },
@@ -722,6 +525,7 @@ export async function createRenderer(
       },
       animating: (camera: Camera, size: { width: number; height: number }) =>
         hasVisibleAnimation(objects.store, camera, size),
+      /** 重建并替换当前 GPUWorld 与 ObjectStore（会销毁旧世界与旧对象）。 */
       createWorld({ capacityWords = Math.floor(poolLimit / 4) } = {}) {
         if (capacityWords * 4 > poolLimit) throw Error("区域池超过当前 GPU 容量");
         const next = new GPUWorld(device, capacityWords);
@@ -776,4 +580,11 @@ export async function createRenderer(
 }
 
 export type Renderer = Awaited<ReturnType<typeof createRenderer>>;
-export type * from "./options.ts";
+export type {
+  CaptureOptions,
+  LightingOptions,
+  PreviewTier,
+  RenderOptions,
+  RendererOptions,
+  Tier,
+} from "./options.ts";

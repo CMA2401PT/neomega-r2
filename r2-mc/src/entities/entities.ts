@@ -1,12 +1,11 @@
-import type { ObjectDescriptor, RenderRecipe, ObjectRegistry, Vec3 } from "neomega-r2-core";
-import { isCompound, parseSNBT, type Compound } from "../libs/snbt.ts";
+import type { ObjectDescriptor, ObjectRegistry, Vec3 } from "neomega-r2-core";
+import { isCompound, parseSNBT } from "../libs/snbt.ts";
+import { KEY_ENTITY } from "../keys.ts";
 import type { MinecraftAssets } from "../contracts.ts";
+import type { EntityRenderer } from "./types.ts";
 import { frameRenderer } from "./item-frame/frame.ts";
 
-export interface EntityRenderer {
-  appearance(nbt: Compound): Pick<ObjectDescriptor, "data" | "appearanceKey"> | undefined;
-  factory(descriptor: ObjectDescriptor, assets: MinecraftAssets): RenderRecipe | Promise<RenderRecipe>;
-}
+export type { EntityRenderer };
 
 const renderers = new Map<string, EntityRenderer>([
   ["minecraft:item_frame", frameRenderer], ["minecraft:glow_item_frame", frameRenderer],
@@ -27,5 +26,5 @@ export function entityObject(entityId: string, snbt: string): ObjectDescriptor |
   if (!appearance) return;
   if (!Array.isArray(nbt.Pos) || nbt.Pos.length !== 3 || !nbt.Pos.every(n => typeof n === "number" && Number.isFinite(n)))
     throw new SyntaxError("实体 Pos 应为三个世界坐标");
-  return { key: "entity/" + entityId, kind, position: nbt.Pos as Vec3, ...appearance };
+  return { key: KEY_ENTITY + entityId, kind, position: nbt.Pos as Vec3, ...appearance };
 }

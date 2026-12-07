@@ -31,6 +31,9 @@
         chunks: () => world.chunkIndex(),
       });
       home.onclick = () => view.moveCamera(camera);
+      window.addEventListener("pagehide", event => {
+        if (!event.persisted) view.dispose();
+      });
     </script>
   </body>
 </html>

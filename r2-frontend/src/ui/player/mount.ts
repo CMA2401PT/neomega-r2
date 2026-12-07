@@ -3,7 +3,10 @@ import type { Frontend, MountOptions } from "./types.ts";
 declare const R2_VIEW_HTML: string;
 declare const R2_VIEW_SCRIPT: string;
 
-/** 将独立查看界面挂到有尺寸的容器。内部文档隔离控件 ID、样式、键盘和动画生命周期。 */
+/**
+ * [Contract] 1) 用隔离 iframe 封装控件 ID、样式与生命周期; 2) options.actions 借注释锚点 marker 临时迁入，
+ * 无论异常还是 dispose() 必须归还原 DOM 位置。
+ */
 export async function mount(container: HTMLElement, options: MountOptions): Promise<Frontend> {
   const frame = document.createElement("iframe");
   frame.title = "方块世界";

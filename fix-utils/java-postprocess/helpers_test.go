@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"neomega-blocks/ir"
+	"neomega-view-utils/fixer/solidtable"
 )
 
 // 测试夹具用普通索引数组表达 16³ 布局，生产规则不依赖这种分块方式。
@@ -104,7 +105,7 @@ func fixPalette(f *Fixer, blocks *paletteBlocks, neighbours [6]*paletteBlocks) *
 	grid := map[[3]int]*paletteBlocks{{}: blocks}
 	for side, adjacent := range neighbours {
 		if adjacent != nil {
-			delta := sideOffset(side)
+			delta := sideOffset(solidtable.Face(side))
 			grid[[3]int{delta.x, delta.y, delta.z}] = adjacent
 		}
 	}
@@ -131,7 +132,7 @@ func runPass(cares func(ir.IRBlock) bool, run func(snapshot) map[position]ir.IRB
 	grid := map[[3]int]*paletteBlocks{{}: center}
 	for side, values := range neighbours {
 		if values != nil {
-			delta := sideOffset(side)
+			delta := sideOffset(solidtable.Face(side))
 			grid[[3]int{delta.x, delta.y, delta.z}] = palette(values)
 		}
 	}

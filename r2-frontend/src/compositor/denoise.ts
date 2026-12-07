@@ -1,6 +1,4 @@
 /// <reference types="@webgpu/types" />
-/** 输出画面可用的 2× 超分模型。 */
-export type SuperResolution = "off" | "cnn-xs" | "cnn-s";
 export type AccumulationFilter = "off" | "light" | "medium" | "high";
 
 /** 固定取周围一圈像素。档位越高，参与平均的色差范围和平均色的占比越大。 */

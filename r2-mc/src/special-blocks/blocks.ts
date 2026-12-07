@@ -1,6 +1,7 @@
 import type { MinecraftAssets } from "../contracts.ts";
 import { blockHash, type ObjectRegistry, type ObjectDescriptor, type Vec3 } from "neomega-r2-core";
 import { isCompound, parseSNBT } from "../libs/snbt.ts";
+import { KEY_BLOCK } from "../keys.ts";
 import { banner, bannerLayers, dyes } from "./banner/banner.ts";
 import { enchantingBook } from "./book/book.ts";
 import { decoratedPot, potFaces } from "./pot/pot.ts";
@@ -76,8 +77,9 @@ export const hasAppearance = (hash: number) => states.has(hash);
 
 /** 位置标识方块，外观由提取出的可见字段决定。只改罐内物品时沿用已安装的部件。 */
 export function appearance(hash: number, position: Vec3, snbt?: string): ObjectDescriptor | undefined {
-  const state = states.get(hash)!;
-  const key = "block/" + position.join("/");
+  const state = states.get(hash);
+  if (!state) return;
+  const key = KEY_BLOCK + position.join("/");
   if (state.kind === "book") return { key, kind: "enchanting_book", position };
   if (!snbt) return;
   const nbt = parseSNBT(snbt);
@@ -95,6 +97,7 @@ export function appearance(hash: number, position: Vec3, snbt?: string): ObjectD
   }
   if (data)
     return { key, kind: state.kind, position, data, appearanceKey: JSON.stringify(data) };
+  return undefined;
 }
 
 /** 登记由方块状态或方块实体决定的内置外观。 */

@@ -1,6 +1,6 @@
-import type { OverlayItem, SceneOverlay } from "../../layers/overlay-types.ts";
+import type { OverlayItem, SceneOverlay } from "../../compositor.ts";
 import { element } from "../layout/dom.ts";
-import type { ViewerWorld } from "../player/world.ts";
+import type { ViewerWorld } from "./viewer-world.ts";
 
 /** 手套开启时跟踪近景方块并允许拾取。关闭或切换世界时只移除检查器自己的线框。 */
 export function createSNBTInspector(overlay: SceneOverlay, mapOpen: () => boolean) {

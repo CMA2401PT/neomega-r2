@@ -3,14 +3,17 @@ import type { LayerView, SceneLayer } from "../compositor/scene-layer.ts";
 import type { OverlayItem, OverlayStyle } from "./overlay-types.ts";
 import { blockOutlineShader } from "./block-outline-shader.ts";
 
-interface BlockOutlineLayer extends SceneLayer {
+export interface BlockOutlineLayer extends SceneLayer {
   readonly size: number;
   blockOutline(position: readonly number[], style?: OverlayStyle): OverlayItem;
   clear(): void;
   dispose(): void;
 }
 
-/** 内容变化时批量上传方块实例。转动相机只更新投影参数，十二条边共用一次绘制。 */
+/**
+ * [Contract] 1) 相机移动零重传（仅 revision 变化时重建实例缓冲）; 2) 高低 float32 拆分保持 >10^6 大坐标精度;
+ * 3) 深度测试项排在置顶项之前，缺深度时用 first 跳过实现单次 draw。
+ */
 export function createBlockOutlineLayer(device: GPUDevice, format: GPUTextureFormat): BlockOutlineLayer {
   const module = device.createShaderModule({ label: "R2 Block Outlines", code: blockOutlineShader });
   const blend: GPUBlendComponent = { srcFactor: "one", dstFactor: "one-minus-src-alpha" };

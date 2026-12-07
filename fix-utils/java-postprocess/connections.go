@@ -4,16 +4,17 @@ import (
 	"strings"
 
 	"neomega-blocks/ir"
+	"neomega-view-utils/fixer/solidtable"
 )
 
 var horizontal = [...]struct {
 	name string
-	side int
+	side solidtable.Face
 }{
-	{name: "north", side: 4},
-	{name: "east", side: 1},
-	{name: "south", side: 5},
-	{name: "west", side: 0},
+	{name: "north", side: solidtable.North},
+	{name: "east", side: solidtable.East},
+	{name: "south", side: solidtable.South},
+	{name: "west", side: solidtable.West},
 }
 
 func connectionTarget(block ir.IRBlock) bool {
@@ -35,15 +36,11 @@ func (f *Fixer) connections(view snapshot) map[position]ir.IRBlock {
 				continue
 			}
 			other, _ := neighbour(view.get, pos, direction.side)
-			// 实心位取邻居朝回当前格的面，成对方向的最低位正好相反。
-			attached := f.faces(other, view.solid)&(1<<(direction.side^1)) != 0 || connects(name, fence, other, direction.name)
-			value := "false"
-			if attached {
-				value = "true"
-			}
-			states = states.Set(direction.name, value)
+			// 实心位取邻居朝回当前格的面，Opposite 即成对面。
+			attached := f.cachedFaces(other, view.solid)&direction.side.Opposite().Bit() != 0 || connects(name, fence, other, direction.name)
+			states = states.Set(direction.name, boolString(attached))
 		}
-		updated := ir.IRBlock(block.NameWithNameSpace() + " " + string(states)).Tidy()
+		updated := withStates(block, states)
 		if updated != block {
 			changes[pos] = updated
 		}

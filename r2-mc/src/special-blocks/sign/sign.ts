@@ -1,5 +1,6 @@
 import type { MeshRecipe, Vec3 } from "neomega-r2-core";
 import { bare, surface } from "../surface.ts";
+import { createAssetCache, fetchAsset } from "../../libs/asset-cache.ts";
 import type { MinecraftAssets } from "../../contracts.ts";
 import type { Run, SignSide } from "./text.ts";
 
@@ -7,24 +8,23 @@ interface Font {
   bytes: DataView;
   offsets: Map<number, number>;
 }
-const fonts = new WeakMap<MinecraftAssets, Promise<Font>>();
-
 /** 首次显示有字的牌时解压字模；之后每个字符直接按码点定位。 */
-async function loadFont(glyphURL: string): Promise<Font> {
-  const stream = (await fetch(glyphURL)).body!.pipeThrough(new DecompressionStream("gzip"));
+const loadSignFont = createAssetCache<Font>(async (assets) => {
+  const response = await fetchAsset(assets.glyphs, "告示牌字模");
+  if (!response.body) throw Error("告示牌字模响应缺少数据流");
+  const stream = response.body.pipeThrough(new DecompressionStream("gzip"));
   const bytes = new DataView(await new Response(stream).arrayBuffer());
   const offsets = new Map<number, number>();
-  for (let at = 0; at < bytes.byteLength;) {
+  for (let at = 0; at < bytes.byteLength; ) {
     offsets.set(bytes.getUint32(at, true), at);
     at += 9 + Math.ceil(bytes.getUint8(at + 4) / 8) * bytes.getUint8(at + 8);
   }
   return { bytes, offsets };
-}
+});
 
 /** 在同一张透明图的上下两半绘制正背面，反面 UV 由观看方向决定。 */
 async function signPixels(sides: SignSide[], width: number, height: number, hanging: boolean, assets: MinecraftAssets): Promise<Uint8Array> {
-  if (!fonts.has(assets)) fonts.set(assets, loadFont(assets.glyphs));
-  const { bytes, offsets } = await fonts.get(assets)!;
+  const { bytes, offsets } = await loadSignFont(assets);
   const pixels = new Uint8Array(width * height * 2 * 4);
   function dot(x: number, y: number, side: number, color: number) {
     if (x < 0 || x >= width || y < 0 || y >= height) return;

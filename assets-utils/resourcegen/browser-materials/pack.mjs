@@ -2,7 +2,7 @@
 import { readFileSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import AdmZip from "adm-zip";
-import { buildTextures } from "../../src/build.ts";
+import { buildTextures } from "../../src/index.ts";
 const folder = process.argv[2];
 const read = (name) => new Uint8Array(readFileSync(join(folder, name)));
 const recipe = Object.fromEntries(

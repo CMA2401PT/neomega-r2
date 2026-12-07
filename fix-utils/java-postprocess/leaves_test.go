@@ -85,7 +85,7 @@ func TestLeafLogFamilies(t *testing.T) {
 }
 
 func TestLeafDistancesAcrossSections(t *testing.T) {
-	f := fixtureFixer()
+	f := fixtureFixer(t)
 	lower, upper := palette(airChunk(t)), palette(airChunk(t))
 	lower.Set(localIndex(8, -1, 8), stateBlock(t, "oak_log", nil))
 	leaves := stateBlock(t, "oak_leaves", map[string]string{"persistent": "false", "distance": "7"})

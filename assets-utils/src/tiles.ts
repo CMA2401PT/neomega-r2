@@ -47,8 +47,9 @@ function javaTile(files: PackFiles, name: string): OptionalTile {
         x = (index % cols) * w,
         y = Math.floor(index / cols) * h;
       if (cols && index >= 0 && w > 0 && h > 0 && y + h <= img.height) return crop(img, x, y, w, h);
+      return undefined;
     } catch {
-      return;
+      return undefined;
     }
   }) as OptionalTile;
 }

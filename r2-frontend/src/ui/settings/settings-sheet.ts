@@ -14,7 +14,7 @@ function chooseLayout(toolbar: HTMLElement): SheetLayout {
   return below >= MIN_SIDE_HEIGHT ? "side" : "side-full";
 }
 
-export function bindSettingsSheet() {
+export function bindSettingsSheet(signal?: AbortSignal) {
   const sheet = element("settings"),
     toolbar = element("toolbar"),
     opener = element<HTMLButtonElement>("settings-open"),
@@ -29,6 +29,7 @@ export function bindSettingsSheet() {
       item.tabIndex = selected ? 0 : -1;
       element(item.getAttribute("aria-controls")!).hidden = !selected;
     }
+    // 隐私模式或受限 iframe 可能禁用 localStorage，忽略持久化失败。
     try { localStorage.setItem(tabKey, tab.dataset.tab!); } catch {}
   }
   for (const tab of tabs) tab.onclick = () => select(tab.dataset.tab!);
@@ -42,6 +43,7 @@ export function bindSettingsSheet() {
     next.focus();
   };
   let saved: string | null = null;
+  // 隐私模式或受限 iframe 可能禁用 localStorage，回退默认页签。
   try { saved = localStorage.getItem(tabKey); } catch {}
   select(saved ?? "camera");
 
@@ -61,7 +63,7 @@ export function bindSettingsSheet() {
   });
   window.addEventListener("resize", () => {
     if (sheet.matches(":popover-open")) place();
-  });
+  }, { signal });
   // 面板不随点击画面关闭，焦点在面板里时 Esc 关闭它并把焦点还给设置按钮。
   sheet.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;

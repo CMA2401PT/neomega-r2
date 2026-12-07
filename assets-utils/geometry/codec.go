@@ -13,8 +13,14 @@ import (
 	"neomega-view-utils/r2assets/geometry/material"
 )
 
-const tableMagic = "NVGT"
-const tableVersion = 2
+const (
+	tableMagic       = "NVGT"
+	tableVersion     = 2
+	maxTableCount    = 1 << 24
+	maxTextBytes     = 1 << 20
+	maxPerItemCount  = 1 << 16
+	initialMapHint   = 1 << 14
+)
 
 type tableHeader struct {
 	Magic      [4]byte
@@ -50,6 +56,7 @@ func blockWidth[B BlockID]() uint8 {
 	return uint8(bits.Len64(uint64(^B(0))) / 8)
 }
 
+// [Contract] 1) 确定性排序写 NVGT v2（详见 geometry/FORMAT.md）; 2) 向量按位去重保留 -0.0; 3) BlockWidth 严格匹配 B 位宽。
 func (tables *Tables[B]) Encode(w io.Writer) error {
 	// 共享重复向量和材质，在保留数值精度的同时减小文件。
 	vec3s := []Vec3{}
@@ -159,6 +166,7 @@ func (tables *Tables[B]) Encode(w io.Writer) error {
 	return buffer.Flush()
 }
 
+// [Contract] 1) 校验魔数/版本/BlockWidth 与全部条目上限防 OOM; 2) 严格校验词典引用下标防止损坏文件 panic; 3) 布局须与 FORMAT.md 同步。
 func DecodeTables[B BlockID](r io.Reader) (*Tables[B], error) {
 	reader := tableReader{r: r}
 	var header tableHeader
@@ -175,9 +183,24 @@ func DecodeTables[B BlockID](r io.Reader) (*Tables[B], error) {
 	if header.BlockWidth != blockWidth[B]() {
 		return nil, fmt.Errorf("NVGT block ID width %d does not match requested width %d", header.BlockWidth, blockWidth[B]())
 	}
-	surfaces := make([]material.Surface, header.Surfaces)
-	for i := range surfaces {
-		surface := &surfaces[i]
+	for _, field := range []struct {
+		name  string
+		count uint32
+	}{
+		{"surfaces", header.Surfaces},
+		{"vec3s", header.Vec3s},
+		{"vec2s", header.Vec2s},
+		{"indexes", header.Indexes},
+		{"shapes", header.Shapes},
+		{"fullHeight", header.FullHeight},
+	} {
+		if field.count > maxTableCount {
+			return nil, fmt.Errorf("NVGT %s count %d exceeds limit %d", field.name, field.count, maxTableCount)
+		}
+	}
+	surfaces := make([]material.Surface, 0, min(header.Surfaces, initialMapHint))
+	for range header.Surfaces {
+		var surface material.Surface
 		surface.Texture = reader.text()
 		surface.Mode = material.Mode(reader.text())
 		reader.read(&surface.Region)
@@ -187,17 +210,35 @@ func DecodeTables[B BlockID](r io.Reader) (*Tables[B], error) {
 		var frames, frameTime uint32
 		reader.read(&frames)
 		reader.read(&frameTime)
+		if reader.err != nil {
+			return nil, reader.err
+		}
 		surface.Frames = int(frames)
 		surface.FrameTime = int(frameTime)
+		surfaces = append(surfaces, surface)
 	}
-	vec3s := make([]Vec3, header.Vec3s)
-	vec2s := make([]Vec2, header.Vec2s)
-	reader.read(vec3s)
-	reader.read(vec2s)
+	vec3s := make([]Vec3, 0, min(header.Vec3s, initialMapHint))
+	for range header.Vec3s {
+		var v Vec3
+		reader.read(&v)
+		if reader.err != nil {
+			return nil, reader.err
+		}
+		vec3s = append(vec3s, v)
+	}
+	vec2s := make([]Vec2, 0, min(header.Vec2s, initialMapHint))
+	for range header.Vec2s {
+		var v Vec2
+		reader.read(&v)
+		if reader.err != nil {
+			return nil, reader.err
+		}
+		vec2s = append(vec2s, v)
+	}
 	tables := &Tables[B]{
-		Index:      make(map[B][]ModelID, header.Indexes),
-		Shapes:     make([]Shape, header.Shapes),
-		FullHeight: make(map[ModelID]ModelID, header.FullHeight),
+		Index:      make(map[B][]ModelID, min(header.Indexes, initialMapHint)),
+		Shapes:     make([]Shape, 0, min(header.Shapes, initialMapHint)),
+		FullHeight: make(map[ModelID]ModelID, min(header.FullHeight, initialMapHint)),
 	}
 	for range header.Indexes {
 		var id B
@@ -210,19 +251,36 @@ func DecodeTables[B BlockID](r io.Reader) (*Tables[B], error) {
 			reader.read(&value)
 			id = B(value)
 		}
-		ids := make([]ModelID, reader.count())
+		n := reader.boundedCount("index models", maxPerItemCount)
+		if reader.err != nil {
+			return nil, reader.err
+		}
+		ids := make([]ModelID, n)
 		reader.read(ids)
+		if reader.err != nil {
+			return nil, reader.err
+		}
 		tables.Index[id] = ids
 	}
-	for i := range tables.Shapes {
-		shape := &tables.Shapes[i]
+	for range header.Shapes {
+		var shape Shape
 		reader.read(&shape.CullGroup)
-		shape.Quads = make([]Quad, reader.count())
+		quadCount := reader.boundedCount("shape quads", maxPerItemCount)
+		if reader.err != nil {
+			return nil, reader.err
+		}
+		shape.Quads = make([]Quad, quadCount)
 		for j := range shape.Quads {
 			var quad wireQuad
 			reader.read(&quad)
 			if reader.err != nil {
 				return nil, reader.err
+			}
+			if int(quad.Normal) >= len(vec3s) || int(quad.ShadeNormal) >= len(vec3s) {
+				return nil, fmt.Errorf("NVGT quad normal index out of range")
+			}
+			if int(quad.Surface) >= len(surfaces) {
+				return nil, fmt.Errorf("NVGT quad surface index %d out of range (%d)", quad.Surface, len(surfaces))
 			}
 			decoded := Quad{
 				Normal:      vec3s[quad.Normal],
@@ -231,28 +289,48 @@ func DecodeTables[B BlockID](r io.Reader) (*Tables[B], error) {
 				Surface:     surfaces[quad.Surface],
 				CullFace:    quad.CullFace,
 			}
-			for i, id := range quad.Positions {
-				decoded.Positions[i] = vec3s[id]
+			for k, id := range quad.Positions {
+				if int(id) >= len(vec3s) {
+					return nil, fmt.Errorf("NVGT quad position index %d out of range (%d)", id, len(vec3s))
+				}
+				decoded.Positions[k] = vec3s[id]
 			}
-			for i, id := range quad.UV {
-				decoded.UV[i] = vec2s[id]
+			for k, id := range quad.UV {
+				if int(id) >= len(vec2s) {
+					return nil, fmt.Errorf("NVGT quad UV index %d out of range (%d)", id, len(vec2s))
+				}
+				decoded.UV[k] = vec2s[id]
 			}
 			shape.Quads[j] = decoded
 		}
 		for side := range shape.Boundary {
-			boundary := make([]BoundaryRect, reader.count())
+			rectCount := reader.boundedCount("boundary rects", maxPerItemCount)
+			if reader.err != nil {
+				return nil, reader.err
+			}
+			boundary := make([]BoundaryRect, rectCount)
 			for j := range boundary {
 				var rect wireBoundary
 				reader.read(&rect)
+				if reader.err != nil {
+					return nil, reader.err
+				}
+				if int(rect.Quad) >= len(shape.Quads) {
+					return nil, fmt.Errorf("NVGT boundary quad index %d out of range (%d)", rect.Quad, len(shape.Quads))
+				}
 				boundary[j] = BoundaryRect{Quad: int(rect.Quad), Min: rect.Min, Max: rect.Max}
 			}
 			shape.Boundary[side] = boundary
 		}
+		tables.Shapes = append(tables.Shapes, shape)
 	}
 	for range header.FullHeight {
 		var id, full ModelID
 		reader.read(&id)
 		reader.read(&full)
+		if reader.err != nil {
+			return nil, reader.err
+		}
 		tables.FullHeight[id] = full
 	}
 	if reader.err != nil {
@@ -291,17 +369,23 @@ func (reader *tableReader) read(value any) {
 	}
 }
 
-func (reader *tableReader) count() uint32 {
+func (reader *tableReader) boundedCount(label string, limit uint32) uint32 {
 	var count uint32
 	reader.read(&count)
+	if reader.err == nil && count > limit {
+		reader.err = fmt.Errorf("NVGT %s count %d exceeds limit %d", label, count, limit)
+		return 0
+	}
 	return count
 }
 
 func (reader *tableReader) text() string {
-	data := make([]byte, reader.count())
-	if reader.err == nil {
-		_, reader.err = io.ReadFull(reader.r, data)
+	length := reader.boundedCount("text length", maxTextBytes)
+	if reader.err != nil {
+		return ""
 	}
+	data := make([]byte, length)
+	_, reader.err = io.ReadFull(reader.r, data)
 	return string(data)
 }
 

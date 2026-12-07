@@ -1,9 +1,13 @@
 import type { Camera } from "neomega-r2-core";
-import type { SceneLayer } from "../../compositor/scene-layer.ts";
-import { createBlockOutlineLayer } from "../../layers/block-outline-layer.ts";
-import { createMarkLayer } from "../../layers/mark-layer.ts";
-import type { OverlayStyle, SceneOverlay } from "../../layers/overlay-types.ts";
-import { SceneMarks, type Stamp } from "../../layers/scene-overlay.ts";
+import {
+  createBlockOutlineLayer,
+  createMarkLayer,
+  SceneMarks,
+  type OverlayStyle,
+  type SceneLayer,
+  type SceneOverlay,
+  type Stamp,
+} from "../../compositor.ts";
 
 /** 将宿主标记分给对应图层。置顶标记在普通标记之后绘制，二维概览只接收置顶内容。 */
 export function createViewerLayers(device: GPUDevice, format: GPUTextureFormat) {

@@ -11,8 +11,10 @@ export type MaterialInput = File | File[] | MaterialDirectory | null;
 
 /** 浏览器选择的目录可以直接传给合成器，保存选择时也可用这个结构保留目录层次。 */
 export function materialDirectory(files: File[]): MaterialDirectory {
+  const first = files[0];
+  if (!first) throw Error("材质目录为空，请至少选择一个文件");
   return {
-    name: files[0].webkitRelativePath.split("/")[0],
+    name: first.webkitRelativePath.split("/")[0] || first.name,
     entries: files
       .filter((file) => /\.(png|json|mcmeta)$/i.test(file.name))
       .map((file) => ({

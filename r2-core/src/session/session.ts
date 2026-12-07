@@ -1,56 +1,24 @@
 import { ByteCache, terrainCacheDefaultsMiB } from "./byte-cache.ts";
-import { regionKey } from "../scene/prepare.ts";
+import { computeWindowPlan, isNearRegion, regionDistance } from "./window.ts";
+import { createSceneWorker, type SceneWorkerLike } from "./worker-client.ts";
+import { computeFragmentReach, REGION_BLOCKS, REGION_MAGIC, regionKey } from "../scene/codec.ts";
 import type { ObjectRegistry } from "../objects/registry.ts";
 import type { TextureSet } from "../render/textures.ts";
 import type { RegionDirectory } from "../render/region-directory.ts";
 import type { WorkerRequest, WorkerResponse } from "../scene/worker.ts";
-import type { ObjectDescriptor, ObjectReference, PreparedR2Region } from "../contracts.ts";
+import type {
+  DataSource,
+  ObjectDescriptor,
+  ObjectReference,
+  ObjectWant,
+  PreparedR2Region,
+  RegionCoord,
+  WantChange,
+  WorldSink,
+} from "../contracts.ts";
 import type { Renderer } from "../render/renderer.ts";
 
-/** r2region 坐标：每格横跨 8×8 个区块（chunk），r2region (x, z) 覆盖方块 [128x, 128x+128)。 */
-export interface RegionCoord {
-  x: number;
-  z: number;
-}
-
-/** 需要近景对象的区域：数据源只提供以 center 为圆心、radius 区块以内的对象。
- * center 是区块坐标 [x, y, z]（方块坐标除以 16 向下取整）。 */
-export interface ObjectWant extends RegionCoord {
-  center: number[];
-  radius: number;
-}
-
-/** 会话需要的数据集合的变化，只发增减。
- * regions.add 按离相机由近到远排列；objects.add 对已需要的区域再次出现时，表示圆心或半径变了，需要重新提供。 */
-export interface WantChange {
-  /** 当前远景中心的方块坐标 [x, z]；数据源排队时可以先供给离它近的区域。 */
-  center: number[];
-  regions: { add: RegionCoord[]; remove: RegionCoord[] };
-  objects: { add: ObjectWant[]; remove: RegionCoord[] };
-}
-
-/** 数据源向会话提交数据的入口。只接受当前需要的区域，其余调用被忽略。
- * 同一区域再次提交就是更新：会话用新内容替换，旧画面保留到新内容准备完成。 */
-export interface WorldSink {
-  /** 区域的方块数据，编码见 README 的「区域编码」；null 表示这个区域没有方块。 */
-  region(x: number, z: number, data: ArrayBuffer | null): void;
-  /** 按对象原点提交区域快照。移动沿用 key，跨区时更新两区。complete=false 表示稍后还会补齐。 */
-  objects(x: number, z: number, descriptors: ObjectDescriptor[], complete?: boolean): void;
-  /** 区域数据无法提供；会话把区域标成失败，直到它移出又重新需要，或数据源再次提交。 */
-  error(x: number, z: number, error: unknown): void;
-}
-
-declare const R2_SCENE_WORKER: string;
-
-/** 世界数据源。会话打开时调用 open，之后用 want 告知需要的区域与近景对象；
- * 数据源为需要的区域调用 sink.region（以及 sink.objects），可以立即、稍后或在内容变化时重复调用。 */
-export interface DataSource<Sink extends WorldSink = WorldSink> {
-  /** 有原始区域缓存的数据源可在运行中调整其字节预算。 */
-  setRegionCacheBudget?(bytes: number): void;
-  open: (sink: Sink) => void;
-  want(change: WantChange): void;
-  close(): void;
-}
+export type { DataSource, ObjectWant, RegionCoord, WantChange, WorldSink };
 
 /** 会话的观察位置与范围。 */
 export interface Focus {
@@ -71,6 +39,8 @@ export interface SessionOptions {
   workerURL?: string | URL;
   /** 文件页面可提供已打包的 classic Blob worker。默认使用模块 worker。 */
   workerType?: WorkerType;
+  /** 测试注入自定义 Worker 实例，无需 monkey-patch globalThis.Worker。 */
+  createWorker?: () => SceneWorkerLike;
 }
 
 /** 空间计数以 r2region 为单位；sections 单独统计已发布的子区块（subchunk）。 */
@@ -137,7 +107,7 @@ export class WorldSession {
   readonly gpu: RegionDirectory;
   private readonly registry: ObjectRegistry;
   private readonly onError: (message: string) => void;
-  private readonly worker: Worker;
+  private readonly worker: SceneWorkerLike;
   /** 模型最远伸出所在区域的距离，单位区域；窗口外要多保留这么多圈来源区域。 */
   private readonly fragmentRadius: number;
   private entries = new Map<string, Entry>();
@@ -156,8 +126,8 @@ export class WorldSession {
   private signature = "";
   private center: number[] | null = null;
   private farCenter: number[] = [0, 0, 0];
-  private nearRadius = 0;
   private textureChange: TextureChange | null = null;
+  private pendingFocus: { position: number[]; focus: Focus } | null = null;
   /** 对象配方可能要加载图片，各区域的对象依次替换。 */
   private objectQueue: Promise<void> = Promise.resolve();
 
@@ -170,28 +140,9 @@ export class WorldSession {
     this.source = source;
     this.registry = options.registry;
     this.onError = options.onError ?? ((message) => console.error(message));
-    this.fragmentRadius = Math.max(
-      1,
-      Math.ceil(
-        Math.max(
-          0,
-          ...renderer.catalog.models.flatMap((model) =>
-            (model.fragments || []).flatMap((part) => part.offset.map(Math.abs)),
-          ),
-        ) / 128,
-      ),
-    );
+    this.fragmentRadius = Math.max(1, Math.ceil(computeFragmentReach(renderer.catalog.models) / REGION_BLOCKS));
     this.gpu = renderer.createWorld();
-    // 独立入口内嵌准备线程，跨域加载核心的页面也能从自身来源启动 Worker。
-    const workerURL = typeof R2_SCENE_WORKER === "undefined"
-      ? options.workerURL ?? new URL("../scene/worker.js", import.meta.url)
-      : options.workerURL || undefined;
-    if (workerURL !== undefined) {
-      this.worker = new Worker(workerURL, { type: options.workerType ?? "module" });
-    } else {
-      const url = URL.createObjectURL(new Blob([R2_SCENE_WORKER], {type: "text/javascript"}));
-      try { this.worker = new Worker(url); } finally { URL.revokeObjectURL(url); }
-    }
+    this.worker = createSceneWorker(options);
     this.worker.onmessage = (event: MessageEvent<WorkerResponse>) => this.message(event.data);
     this.worker.onerror = (event) => {
       this.workerFailure = event.message || "区域准备线程已停止";
@@ -210,6 +161,7 @@ export class WorldSession {
         this.objectQueue = this.objectQueue.then(() => {
           if (entry.objectRequest === request && this.entries.get(entry.key) === entry)
             return this.receiveObjects(x, z, descriptors, complete);
+          return undefined;
         });
       },
       error: (x, z, error) => this.receiveError(x, z, error),
@@ -221,12 +173,6 @@ export class WorldSession {
   }
   private get objects() {
     return this.renderer.objects;
-  }
-  private near(x: number, z: number): boolean {
-    const center = this.center!,
-      dx = Math.max(x * 8 - center[0], 0, center[0] - (x * 8 + 7)),
-      dz = Math.max(z * 8 - center[2], 0, center[2] - (z * 8 + 7));
-    return dx * dx + dz * dz <= this.nearRadius ** 2;
   }
   private dirty(entry: Entry): void {
     entry.version++;
@@ -243,66 +189,48 @@ export class WorldSession {
   /** 对象可以跨任意多个区域。只让包围盒覆盖到的可见区域重新收集格子引用。 */
   private dirtyObject = ({ bounds: [low, high], replace, owner }: ObjectReference): void => {
     const { origin, size } = this.gpu;
-    const x0 = Math.floor(Math.max(low[0], origin[0]) / 128);
-    const z0 = Math.floor(Math.max(low[2], origin[2]) / 128);
-    const x1 = Math.ceil(Math.min(high[0], origin[0] + size[0]) / 128);
-    const z1 = Math.ceil(Math.min(high[2], origin[2] + size[2]) / 128);
+    const x0 = Math.floor(Math.max(low[0], origin[0]) / REGION_BLOCKS);
+    const z0 = Math.floor(Math.max(low[2], origin[2]) / REGION_BLOCKS);
+    const x1 = Math.ceil(Math.min(high[0], origin[0] + size[0]) / REGION_BLOCKS);
+    const z1 = Math.ceil(Math.min(high[2], origin[2] + size[2]) / REGION_BLOCKS);
     for (let z = z0; z < z1; z++)
       for (let x = x0; x < x1; x++) {
         const entry = this.entries.get(regionKey(x, z));
         if (entry?.visible) this.dirty(entry);
       }
     if (replace) {
-      const x = Math.floor(owner[0] / 128), z = Math.floor(owner[2] / 128);
+      const x = Math.floor(owner[0] / REGION_BLOCKS),
+        z = Math.floor(owner[2] / REGION_BLOCKS);
       if (x >= x0 && x < x1 && z >= z0 && z < z1) return;
       const entry = this.entries.get(regionKey(x, z));
       if (entry?.visible) this.dirty(entry);
     }
   };
-  private priority(entry: RegionCoord): number {
-    return Math.hypot(entry.x * 8 + 4 - this.farCenter[0], entry.z * 8 + 4 - this.farCenter[2]);
-  }
 
-  /** 远景跟随 position，近景对象跟随 nearPosition；位置或范围没变时什么都不做，每帧调用即可。 */
+  /**
+   * [Contract] 1) 校验 nearRadius/farRadius 为非负有限数; 2) setTextures 期间缓存最近一次 focus 并在换材质后重放，不静默丢弃;
+   * 3) 仅当窗口签名变化时向 DataSource 发送增量 want。
+   */
   focus(position: number[], { nearRadius, farRadius, nearPosition = position }: Focus): void {
-    if (this.disposed || this.textureChange) return;
-    const center = nearPosition.map((v) => Math.floor(v / 16)),
-      farCenter = position.map((v) => Math.floor(v / 128 + 0.5)),
-      regionRadius = Math.ceil(farRadius / 8),
-      signature = `${center.join("/")}/${farCenter.join("/")}/${nearRadius}/${regionRadius}`;
-    if (signature === this.signature) return;
-    this.signature = signature;
+    if (!Number.isFinite(nearRadius) || nearRadius < 0 || !Number.isFinite(farRadius) || farRadius < 0) {
+      throw RangeError("focus 半径必须为非负有限数");
+    }
+    if (this.disposed) return;
+    if (this.textureChange) {
+      this.pendingFocus = {
+        position: position.slice(),
+        focus: { nearRadius, farRadius, nearPosition: nearPosition.slice() },
+      };
+      return;
+    }
+    const plan = computeWindowPlan(position, nearPosition, nearRadius, farRadius, this.fragmentRadius);
+    if (plan.signature === this.signature) return;
+    this.signature = plan.signature;
     this.focusVersion++;
-    this.center = center;
-    this.farCenter = position.map((v) => v / 16);
-    this.nearRadius = nearRadius;
-    // 订阅和显存目录都以 128 格宽的完整区域对齐。
-    const side = regionRadius * 2 * 128,
-      origin = [
-        (farCenter[0] - regionRadius) * 128,
-        -64,
-        (farCenter[2] - regionRadius) * 128,
-      ];
-    this.gpu.setWindow(origin, [side, 512, side]);
-    const wanted = new Map<string, RegionCoord & { visible: boolean }>();
-    for (let z = origin[2] / 128; z < (origin[2] + side) / 128; z++)
-      for (let x = origin[0] / 128; x < (origin[0] + side) / 128; x++)
-        wanted.set(regionKey(x, z), { x, z, visible: true });
-    // 所有静态模型都可能越界；整个可见窗口保留一圈来源区域。
-    for (const value of [...wanted.values()])
-      for (let dz = -this.fragmentRadius; dz <= this.fragmentRadius; dz++)
-        for (let dx = -this.fragmentRadius; dx <= this.fragmentRadius; dx++) {
-          const x = value.x + dx,
-            z = value.z + dz,
-            key = regionKey(x, z);
-          if (!wanted.has(key)) wanted.set(key, { x, z, visible: false });
-        }
-    // 地图移到远处时仍保留主相机附近的来源与对象，收起地图无需重新加载对象。
-    for (let z = Math.floor((center[2] - nearRadius) / 8); z <= Math.floor((center[2] + nearRadius) / 8); z++)
-      for (let x = Math.floor((center[0] - nearRadius) / 8); x <= Math.floor((center[0] + nearRadius) / 8); x++) {
-        const key = regionKey(x, z);
-        if (this.near(x, z) && !wanted.has(key)) wanted.set(key, { x, z, visible: false });
-      }
+    this.center = plan.center;
+    this.farCenter = plan.farCenterChunk;
+    this.gpu.setWindow(plan.origin, plan.size);
+
     const change: WantChange = {
       center: [position[0], position[2]],
       regions: { add: [], remove: [] },
@@ -310,7 +238,7 @@ export class WorldSession {
     };
     const dropped: string[] = [];
     for (const [key, entry] of this.entries)
-      if (!wanted.has(key)) {
+      if (!plan.wanted.has(key)) {
         this.gpu.remove(key);
         this.objects.removeRegion(key, this.dirtyObject);
         this.entries.delete(key);
@@ -320,7 +248,7 @@ export class WorldSession {
         this.dirtyNeighbors(entry.x, entry.z);
       }
     if (dropped.length) this.post({ type: "drop", keys: dropped });
-    for (const [key, value] of wanted) {
+    for (const [key, value] of plan.wanted) {
       let entry = this.entries.get(key);
       if (!entry) {
         entry = {
@@ -345,11 +273,11 @@ export class WorldSession {
       if (entry.visible !== value.visible) this.dirty(entry);
       if (entry.visible && !value.visible) this.gpu.remove(key);
       entry.visible = value.visible;
-      entry.near = this.near(value.x, value.z);
-      const objectSignature = entry.near ? `${center.join("/")}/${nearRadius}` : "";
+      entry.near = isNearRegion(value.x, value.z, plan.center, nearRadius);
+      const objectSignature = entry.near ? `${plan.center.join("/")}/${nearRadius}` : "";
       if (objectSignature !== entry.objectSignature) {
         if (objectSignature)
-          change.objects.add.push({ x: entry.x, z: entry.z, center: [...center], radius: nearRadius });
+          change.objects.add.push({ x: entry.x, z: entry.z, center: [...plan.center], radius: nearRadius });
         else {
           change.objects.remove.push({ x: entry.x, z: entry.z });
           this.objects.removeRegion(key, this.dirtyObject);
@@ -360,8 +288,8 @@ export class WorldSession {
         entry.objectFailure = undefined;
       }
     }
-    change.regions.add.sort((a, b) => this.priority(a) - this.priority(b));
-    change.objects.add.sort((a, b) => this.priority(a) - this.priority(b));
+    change.regions.add.sort((a, b) => regionDistance(a, this.farCenter) - regionDistance(b, this.farCenter));
+    change.objects.add.sort((a, b) => regionDistance(a, this.farCenter) - regionDistance(b, this.farCenter));
     if (
       change.regions.add.length ||
       change.regions.remove.length ||
@@ -377,7 +305,7 @@ export class WorldSession {
     const entry = this.entries.get(regionKey(x, z));
     if (this.disposed || !entry) return;
     // 没有方块的区域用只有文件头的编码表示，准备线程照常保存，邻区准备时看到的是空气。
-    const buffer = data ?? new Uint32Array([0x34504c54, 0]).buffer;
+    const buffer = data ?? new Uint32Array([REGION_MAGIC, 0]).buffer;
     this.bytes += buffer.byteLength;
     entry.request = ++this.serial;
     entry.state = "storing";
@@ -388,7 +316,8 @@ export class WorldSession {
   private async receiveObjects(x: number, z: number, descriptors: ObjectDescriptor[], complete: boolean): Promise<void> {
     const entry = this.entries.get(regionKey(x, z));
     if (this.disposed || !entry || !entry.objectSignature) return;
-    const signature = entry.objectSignature, request = entry.objectRequest;
+    const signature = entry.objectSignature,
+      request = entry.objectRequest;
     const current = () => !this.disposed && this.entries.get(entry.key) === entry && entry.objectRequest === request;
     try {
       await this.textureChange?.promise;
@@ -427,7 +356,7 @@ export class WorldSession {
         entry.state === "stored" &&
         entry.failed === null &&
         entry.prepared < entry.version &&
-        (!best || this.priority(entry) < this.priority(best)) &&
+        (!best || regionDistance(entry, this.farCenter) < regionDistance(best, this.farCenter)) &&
         (!this.windowWaiters || this.sourcesStored(entry))
       )
         best = entry;
@@ -435,9 +364,13 @@ export class WorldSession {
     const request = ++this.serial;
     const { x, z } = best;
     // 网格顶点会随消息复制，只发送与目标区域有关的对象。
-    const objects = this.objects.references().filter(({ bounds: [low, high], owner, replace }) =>
-      (low[0] < (x + 1) * 128 && high[0] > x * 128 && low[2] < (z + 1) * 128 && high[2] > z * 128) ||
-      (replace && Math.floor(owner[0] / 128) === x && Math.floor(owner[2] / 128) === z)
+    const objects = this.objects.references().filter(
+      ({ bounds: [low, high], owner, replace }) =>
+        (low[0] < (x + 1) * REGION_BLOCKS &&
+          high[0] > x * REGION_BLOCKS &&
+          low[2] < (z + 1) * REGION_BLOCKS &&
+          high[2] > z * REGION_BLOCKS) ||
+        (replace && Math.floor(owner[0] / REGION_BLOCKS) === x && Math.floor(owner[2] / REGION_BLOCKS) === z),
     );
     // 近景对象含当前会话的可变 GPU 句柄，只复用没有对象引用的静态地形。
     const cacheKey = this.preparedCache.enabled && !objects.length ? this.preparationKey(best) : undefined;
@@ -472,6 +405,10 @@ export class WorldSession {
     return parts.join("|");
   }
 
+  /**
+   * [Contract] 1) Worker 每次仅允许一个在途 prepare，通过 request 编号丢弃过期回复;
+   * 2) textures 回复须检查 this.textureChange 存在后才原子替换目录与材质。
+   */
   private message(data: WorkerResponse): void {
     if (this.disposed) return;
     if (data.type === "stored") {
@@ -482,7 +419,8 @@ export class WorldSession {
         this.dirtyNeighbors(entry.x, entry.z);
       }
     } else if (data.type === "textures") {
-      const change = this.textureChange!;
+      const change = this.textureChange;
+      if (!change) return;
       try {
         for (const result of data.results) this.gpu.install(result);
         this.renderer.setTextures(change.set);
@@ -509,8 +447,11 @@ export class WorldSession {
         this.prepareMS += data.result.stats.prepareMS;
         if (pending.cacheKey) {
           const { words, headers, relocations } = data.result;
-          this.preparedCache.set(pending.cacheKey, data.result,
-            words.byteLength + headers.byteLength + relocations.byteLength + pending.cacheKey.length * 2);
+          this.preparedCache.set(
+            pending.cacheKey,
+            data.result,
+            words.byteLength + headers.byteLength + relocations.byteLength + pending.cacheKey.length * 2,
+          );
         }
       }
     } else if (data.type === "error") {
@@ -537,7 +478,7 @@ export class WorldSession {
     if (next && this.entries.get(next.entry.key) === next.entry && next.entry.version === next.version) {
       try {
         const start = performance.now();
-        if (!next.cacheKey || next.entry.publishedKey !== next.cacheKey || !this.gpu.regions.has(next.entry.key))
+        if (!next.cacheKey || next.entry.publishedKey !== next.cacheKey || !this.gpu.hasRegion(next.entry.key))
           this.gpu.install(next.result);
         next.entry.publishedKey = next.cacheKey;
         this.uploadMS += performance.now() - start;
@@ -553,8 +494,10 @@ export class WorldSession {
     this.readiness.dispatchEvent(new Event("change"));
   }
 
-  /** 等待最近一次 focus 指定的窗口可绘制。离屏调用也会推进 GPU 发布。
-   * 默认等近景对象；只画静态方块时可传 objects: false。取消、窗口切换或加载失败会拒绝 Promise。 */
+  /**
+   * [Contract] 1) windowWaiters>0 时强制等邻区全入库再准备，避免离屏重复构建;
+   * 2) 主动推进 publish()，窗口切换/失败/关闭/信号取消立即拒绝。
+   */
   async waitUntilReady({ objects = true, signal }: { objects?: boolean; signal?: AbortSignal } = {}): Promise<void> {
     this.windowWaiters++;
     try {
@@ -583,7 +526,7 @@ export class WorldSession {
       if (!this.textureChange && !stats.pending && (!objects || !stats.nearPending)) return;
       if (this.ready.length) continue; // 缓存命中可以同步准备出下一个区域。
       // 挂起到下一次状态变化；没有交互帧或等待慢速数据源时也不轮询。
-      await new Promise<void>(resolve => {
+      await new Promise<void>((resolve) => {
         const wake = () => {
           this.readiness.removeEventListener("change", wake);
           signal?.removeEventListener("abort", wake);
@@ -597,12 +540,15 @@ export class WorldSession {
 
   /** 这个区域的方块是否已经显示。 */
   published(x: number, z: number): boolean {
-    return this.gpu.regions.has(regionKey(x, z));
+    return this.gpu.hasRegion(regionKey(x, z));
   }
 
-  /** 换材质包：用已保存的来源按新的透明分类重新准备显示中的区域，完成后贴图与空间目录在同一帧替换。 */
+  /**
+   * [Contract] 1) 已关闭会话显式抛错，不静默修改 renderer;
+   * 2) 换材质期间暂停常规准备与发布，完成后在同一帧原子切换并重放暂存的 pendingFocus。
+   */
   async setTextures(set: TextureSet): Promise<void> {
-    if (this.disposed) return this.renderer.setTextures(set);
+    if (this.disposed) throw Error("世界会话已关闭");
     let resolve!: () => void, reject!: (error: unknown) => void;
     const promise = new Promise<void>((yes, no) => {
       resolve = yes;
@@ -627,8 +573,13 @@ export class WorldSession {
       await promise;
     } finally {
       this.textureChange = null;
-      this.pump();
-      this.notifyReadiness();
+      const deferred = this.pendingFocus;
+      this.pendingFocus = null;
+      if (deferred && !this.disposed) this.focus(deferred.position, deferred.focus);
+      else {
+        this.pump();
+        this.notifyReadiness();
+      }
     }
   }
 
@@ -638,7 +589,7 @@ export class WorldSession {
       failed = all.filter((e) => e.failed !== null);
     return {
       wanted: all.filter((e) => e.visible).length,
-      loaded: this.gpu.regions.size,
+      loaded: this.gpu.regionCount,
       pending: all.filter(
         (e) => e.failed === null && (e.state !== "stored" || (e.visible && e.published !== e.version)),
       ).length,
@@ -646,15 +597,16 @@ export class WorldSession {
       failure: failed.length ? `区域 (${failed[0].x}, ${failed[0].z}) 加载失败：${failed[0].failed}` : undefined,
       nearPending: all.filter(
         (e) =>
-          e.failed === null && e.near &&
+          e.failed === null &&
+          e.near &&
           ((e.visible && e.published !== e.version) || e.objectsLoaded !== e.objectSignature),
       ).length,
       sections: installed.reduce((n, e) => n + e.stats.sections, 0),
       bytes: this.bytes,
-      usedBytes: this.gpu.allocator.used * 4,
+      usedBytes: this.gpu.usedWords * 4,
       prepareMS: this.prepareMS,
       uploadMS: this.uploadMS,
-      objects: this.objects.objects.size,
+      objects: this.objects.count,
       unknownBlocks: installed.reduce((n, e) => n + e.stats.unknown, 0),
     };
   }
@@ -663,6 +615,7 @@ export class WorldSession {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.pendingFocus = null;
     this.notifyReadiness();
     this.textureChange?.reject(Error("会话已经关闭"));
     this.preparedCache.clear();

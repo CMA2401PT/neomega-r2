@@ -46,6 +46,3 @@ const coreBundle = await bundle("index.js", {
 const sourceNotice = readFileSync(join(root, "LICENSE"), "utf8").trim();
 mkdirSync(release, { recursive: true });
 writeFileSync(join(release, "r2-core.js"), `/*!\n${sourceNotice}\n*/\n${coreBundle}`);
-// 随核心分发的示例读取同目录的核心、材质工具和默认材质包。
-const example = readFileSync(join(root, "../examples/color-depth.html"), "utf8");
-writeFileSync(join(release, "color-depth.html"), example.replaceAll("https://omega-1259160345.cos.accelerate.myqcloud.com/r2/", "./"));

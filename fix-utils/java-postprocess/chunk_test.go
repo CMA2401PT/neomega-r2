@@ -8,7 +8,7 @@ import (
 
 func TestChunkDoorsAndOwnership(t *testing.T) {
 	// 两半跨越负高度 section，必须先收齐整根柱子的修改才能交换互补属性。
-	f := fixtureFixer()
+	f := fixtureFixer(t)
 	lower, upper := palette(airChunk(t)), palette(airChunk(t))
 	var original [2]ir.IRBlock
 	for i, half := range []string{"lower", "upper"} {
@@ -85,7 +85,7 @@ func TestChunkNeighbourCoordinates(t *testing.T) {
 
 func TestChunkRedstoneAcrossTwoAxes(t *testing.T) {
 	// 西邻居的上一 section 可以排除坡道；缺这份数据时仍保留输入形状。
-	f := fixtureFixer()
+	f := fixtureFixer(t)
 	wire := stateBlock(t, "redstone_wire", map[string]string{
 		"power": "11", "north": "up", "east": "up", "south": "up", "west": "up",
 	})

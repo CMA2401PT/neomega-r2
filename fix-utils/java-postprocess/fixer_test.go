@@ -55,7 +55,7 @@ func assertBlock(t *testing.T, got, want ir.IRBlock) {
 }
 
 func TestFenceConnections(t *testing.T) {
-	f := fixtureFixer()
+	f := fixtureFixer(t)
 	chunk := airChunk(t)
 	fence := stateBlock(t, "oak_fence", nil)
 	chunk[cell(2, 3, 4)], chunk[cell(3, 3, 4)] = fence, fence
@@ -82,7 +82,7 @@ func TestFenceConnections(t *testing.T) {
 }
 
 func TestConnectionFamilies(t *testing.T) {
-	f := fixtureFixer()
+	f := fixtureFixer(t)
 	for _, test := range []struct {
 		name      string
 		block     string
@@ -142,7 +142,7 @@ func TestBoundaryConnections(t *testing.T) {
 		{name: "south", side: 5, current: cell(4, 7, 15), adjacent: cell(4, 7, 0)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			f := fixtureFixer()
+			f := fixtureFixer(t)
 			chunk, adjacent := airChunk(t), airChunk(t)
 			chunk[test.current], adjacent[test.adjacent] = fence, fence
 			var neighbours sectionNeighbours

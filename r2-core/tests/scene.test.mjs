@@ -89,7 +89,7 @@ test("静态预裁片不受近景范围影响，跨区域共存，来源卸载�
     actual = cell(near, 8 * 4, (3 << 4) | 2);
   assert.equal(actual.model, 1);
   assert.deepEqual(actual.parts, [3]);
-  const far = prepareRegion({ ...options, center: [40, 0, 0], radius: 1 });
+  const far = prepareRegion(options);
   assert.deepEqual(far.words, near.words);
   assert.deepEqual(far.headers, near.headers);
   assert.deepEqual(cell(far, 8 * 4, (3 << 4) | 2).parts, [3]);
@@ -166,7 +166,9 @@ test("同一份 CPU 缓存在不同显存基址安装时只重定位一次", () 
   const uploads = [];
   class Directory extends RegionDirectory {
     uploadWords(base, words) { uploads.push({base, offset: words[1]}); }
-    uploadDirectory() {}
+    uploadSections() {}
+    uploadTreeLevel() {}
+    dispose() {}
   }
   const gpu = new Directory({capacityWords: 1024});
   const region = { key: "0/0", x: 0, z: 0, words: Uint32Array.of(0, 2, 0),
@@ -194,7 +196,9 @@ test("区域地址反复回收后恢复完整容量", () => {
 test("循环目录移动不重新分配区域，释放后父层也清空", () => {
   class Directory extends RegionDirectory {
     uploadWords() {}
-    uploadDirectory() {}
+    uploadSections() {}
+    uploadTreeLevel() {}
+    dispose() {}
   }
   const gpu = new Directory({ capacityWords: 4096 });
   const prepared = prepareRegion({
@@ -292,8 +296,8 @@ test("不同类型共用实例层，旧候选句柄不指向回收后新部件",
   assert.deepEqual(changed, [[[128.75, 0, 0], [129.75, 1, 1]]]);
   assert.deepEqual(store.references(), []);
   store.clear();
-  assert.equal(store.images.size, 0);
-  assert(store.tiles.every((v) => v === 0));
+  assert.equal(store.imageCount, 0);
+  assert.equal(store.usedTiles, 0);
 });
 
 // 传输调色板是方块哈希，解码时按状态表换成模型；表外哈希画成空气并计数。压缩索引不展开。

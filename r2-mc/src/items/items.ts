@@ -1,5 +1,6 @@
 import type { TriangleMesh, Vec3 } from "neomega-r2-core";
 import { isCompound, type Tag } from "../libs/snbt.ts";
+import { createAssetCache, fetchAsset } from "../libs/asset-cache.ts";
 import catalog from "./catalog.json" with { type: "json" };
 import type { MinecraftAssets } from "../contracts.ts";
 
@@ -16,7 +17,11 @@ interface Quad {
 }
 
 const models: Record<string, ItemModel> = catalog.items;
-const shapes = new WeakMap<MinecraftAssets, Promise<Quad[][]>>();
+const loadShapes = createAssetCache<Quad[][]>(async (assets) => {
+  const response = await fetchAsset(assets.shapes, "物品几何表");
+  if (!response.body) throw Error("物品几何表响应缺少数据流");
+  return new Response(response.body.pipeThrough(new DecompressionStream("gzip"))).json() as Promise<Quad[][]>;
+});
 
 /** 根据 Java 物品栈选择固定展示模型。显示名称、数量和附魔不影响选中的几何。 */
 export function displayedModel(stack: Tag | undefined): string | undefined {
@@ -40,11 +45,10 @@ export async function appendItemModel(
   assets: MinecraftAssets,
 ): Promise<void> {
   // 形状表按素材集合惰性解压一次，不同物品复用形状，只替换面对应的图块。
-  if (!shapes.has(assets)) shapes.set(assets, fetch(assets.shapes).then(response =>
-    new Response(response.body!.pipeThrough(new DecompressionStream("gzip"))).json() as Promise<Quad[][]>
-  ));
-  const { shape, tiles } = models[modelId];
-  for (const face of (await shapes.get(assets)!)[shape]) {
+  const model = models[modelId];
+  if (!model) return;
+  const { shape, tiles } = model;
+  for (const face of (await loadShapes(assets))[shape]) {
     const first = mesh.vertices.length;
     const tile = tiles[face.material];
     const x = (tile % catalog.columns) * 16, y = Math.floor(tile / catalog.columns) * 16;

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	geometry "neomega-view-utils/r2assets/geometry"
+	"neomega-view-utils/r2assets/geometry/material"
 	cubematerials "neomega-view-utils/r2assets/resourcegen/cube-materials"
 )
 
@@ -35,8 +36,9 @@ func (r *textureRecipes) registerTexture(q geometry.Quad) {
 	r.manifest.Textures[q.Surface.Texture] = region
 }
 
+// [Contract] 1) 每面 16×f32（fast.bin），轴序 yz/zx/xy 须与 ray.glsl 同步; 2) Flags 沿用 cube-materials (bit0=Blend, bit1=Unlit); 3) 详见 MATERIAL_FORMAT.md。
 // cube 生成六面贴图描述：单层保留原始 UV，多层把方向与染色写进配方供运行时烘焙。
-func (r *textureRecipes) cube(m cubematerials.Material, quads []geometry.Quad) [6][16]float32 {
+func (r *textureRecipes) cube(m cubematerials.Material, quads []geometry.Quad) ([6][16]float32, error) {
 	var faces [6][]geometry.Quad
 	for _, q := range quads {
 		axis := 0
@@ -87,7 +89,7 @@ func (r *textureRecipes) cube(m cubematerials.Material, quads []geometry.Quad) [
 			if layered {
 				part.UV = transform
 				part.Tint = q.Color
-				part.Cutout = q.Surface.Mode == "cutout"
+				part.Cutout = q.Surface.Mode == material.Cutout
 			} else {
 				for i := range 6 {
 					encoded[i] = float32(transform[i])
@@ -98,7 +100,10 @@ func (r *textureRecipes) cube(m cubematerials.Material, quads []geometry.Quad) [
 		if layered {
 			copy(encoded[:6], []float32{0, 0, 1, 0, 0, 1})
 		}
-		key, _ := json.Marshal(parts)
+		key, err := json.Marshal(parts)
+		if err != nil {
+			return [6][16]float32{}, err
+		}
 		id, ok := r.ids[string(key)]
 		if !ok {
 			id = len(r.manifest.Layers)
@@ -108,7 +113,7 @@ func (r *textureRecipes) cube(m cubematerials.Material, quads []geometry.Quad) [
 		encoded[6] = float32(id)
 		result[face] = encoded
 	}
-	return result
+	return result, nil
 }
 
 // linear 把旧材质表的 sRGB 染色转为 GPU 与合成配方使用的线性染色。

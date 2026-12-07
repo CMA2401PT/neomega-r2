@@ -50,14 +50,17 @@ jobs:
           python3 resourcegen/generate.py --java 26.3 --out "$RUNNER_TEMP/resources"
           export R2_GENERATED="$RUNNER_TEMP/resources/26.3"
           echo "R2_GENERATED=$R2_GENERATED" >> "$GITHUB_ENV"
-          go test ./...
-          (cd ../fix-utils && NEOMEGA_BLOCK_TABLES="$R2_GENERATED/java-blocks" go test ./...)
+          go vet ./...
+          go test -race ./...
+          (cd ../fix-utils && go vet ./... && NEOMEGA_BLOCK_TABLES="$R2_GENERATED/java-blocks" go test -race ./...)
       - name: 构建并验证浏览器发布入口
         working-directory: neomega-r2
         run: |
           npm run build
           npm run check
           npm test
+          python3 -m py_compile scripts/publish-cos.py assets-utils/resourcegen/generate.py
+          node scripts/release-browser/assemble.mjs web "$RUNNER_TEMP/r2-web"
           node scripts/release-browser/assemble.mjs standalone "$RUNNER_TEMP/r2-browser" "$R2_GENERATED/browser-materials"
       - uses: actions/upload-artifact@v6
         with:

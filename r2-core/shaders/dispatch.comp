@@ -1,3 +1,4 @@
+// [Contract] 1) cube pass 与 retry pass 共用 8×4 工作组与 retryMask 位索引; 2) 槽位 62=tileOrigin, 63.y=writeDepth 须与 uniforms.ts 同步。
 // 两遍都由同一个 8×4 工作组的同一条线程处理该像素，包括边缘图块。
 void main() {
   ivec2 pixel = ivec2(gl_GlobalInvocationID.xy) + ivec2(frame.values[62].xy);

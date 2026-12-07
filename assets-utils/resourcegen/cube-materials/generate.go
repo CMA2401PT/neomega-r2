@@ -126,18 +126,15 @@ func (s *materialExtractor) material(block ir.IRBlock) (Material, bool) {
 			present[side] = true
 			face := &result.Faces[side]
 			for c, tint := range q.Color {
-				if tint <= 0.0031308 {
-					face.Tint[c] = tint * 12.92
-				} else {
-					face.Tint[c] = float32(1.055*math.Pow(float64(tint), 1/2.4) - 0.055)
-				}
+				face.Tint[c] = float32(linearToSRGB(float64(tint)))
 			}
 			face.Opacity = q.Surface.Opacity
+			// [Contract] cube-materials / fast.bin 标志位: bit0=Blend(1), bit1=Unlit(2); 注意与 quad-records.bin 不同 (见 MATERIAL_FORMAT.md)。
 			if q.Surface.Mode == material.Blend {
-				face.Flags = 1
+				face.Flags |= FlagBlend
 			}
 			if q.Surface.Unlit {
-				face.Flags += 2
+				face.Flags |= FlagUnlit
 			}
 		}
 		if valid {
@@ -187,13 +184,7 @@ func (s *materialExtractor) sample(q geometry.Quad) ([4]float64, bool) {
 	}
 	var result [4]float64
 	for c := range 3 {
-		tint := float64(q.Color[c])
-		if tint <= 0.0031308 {
-			tint *= 12.92
-		} else {
-			tint = 1.055*math.Pow(tint, 1/2.4) - 0.055
-		}
-		result[c] = max(0, min(255, sum[c]/alpha*tint))
+		result[c] = max(0, min(255, sum[c]/alpha*linearToSRGB(float64(q.Color[c]))))
 	}
 	result[3] = 255
 	if q.Surface.Mode == material.Blend {
@@ -225,4 +216,17 @@ func (s *materialExtractor) layeredCube(ids []geometry.ModelID) bool {
 		}
 	}
 	return true
+}
+
+const (
+	// FlagBlend 与 FlagUnlit 是 cube-materials / fast.bin 的面位标志（详见 MATERIAL_FORMAT.md）。
+	FlagBlend uint32 = 1 << 0
+	FlagUnlit uint32 = 1 << 1
+)
+
+func linearToSRGB(v float64) float64 {
+	if v <= 0.0031308 {
+		return v * 12.92
+	}
+	return 1.055*math.Pow(v, 1/2.4) - 0.055
 }

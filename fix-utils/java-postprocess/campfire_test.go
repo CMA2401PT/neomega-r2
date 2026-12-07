@@ -3,7 +3,7 @@ package fixer
 import "testing"
 
 func TestCampfireSignal(t *testing.T) {
-	f := fixtureFixer()
+	f := fixtureFixer(t)
 	for _, name := range []string{"campfire", "soul_campfire"} {
 		for _, test := range []struct{ below, signal string }{
 			{below: "hay_block", signal: "true"},

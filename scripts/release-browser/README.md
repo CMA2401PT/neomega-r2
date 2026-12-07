@@ -1,6 +1,9 @@
 # 装配浏览器发布文件
 
-各包分别编译渲染核心、Minecraft 外观、材质工具和前端。发布脚本收集这些构建产物。Go 宿主使用模块化网页，独立 HTML 使用带选定材质的单文件播放器；独立发布目录也包含两份可单独下载的材质包和素材声明。
+各包分别编译渲染核心、Minecraft 外观、材质工具和前端，本目录负责把构建产物装配为两种不同用途的发布形态：
+
+- **`web` 模式**：面向 Go/Web 内联宿主（如 `neomega-viewer-r2`），产出模块化网页文件，其中 `r2-frontend.js` 为 **内联 UI 入口**（导出 `mountLayout` / `createView`，对应 `neomega-r2-frontend/ui`），并附带 `style.css`。
+- **`standalone` 模式**：面向单页 HTML 与 COS 公共 CDN，产出 `r2-core.js`、`r2-mc.js`、`r2-materials.js`、`r2-frontend.js`（**独立 iframe 播放器入口**，内嵌默认材质并导出 `mount()`）、`default-materials.zip`、`material-info.zip`、`THIRD_PARTY_NOTICES.txt` 与改写为相对路径的 6 个示例 HTML。
 
 在 neomega-r2 根目录运行 `npm run demo` 可以从当前源码启动本地演示。首次运行前需要执行 `npm ci` 并用下方的 `generate.py` 命令生成材质。演示读取 `assets-utils/generated/26.3/browser-materials`。如果资源生成在其他位置，将 `R2_GENERATED` 设为包含 `browser-materials/` 的版本目录。
 

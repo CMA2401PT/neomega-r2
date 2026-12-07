@@ -2,6 +2,7 @@ package fixer
 
 import (
 	"neomega-blocks/ir"
+	"neomega-view-utils/fixer/solidtable"
 )
 
 func redstoneTarget(block ir.IRBlock) bool {
@@ -14,13 +15,13 @@ func (f *Fixer) redstoneConnections(view snapshot) map[position]ir.IRBlock {
 	changes := make(map[position]ir.IRBlock)
 	directions := [...]struct {
 		name string
-		side int
+		side solidtable.Face
 		x, z int
 	}{
-		{name: "west", side: 0, x: -1},
-		{name: "east", side: 1, x: 1},
-		{name: "north", side: 4, z: -1},
-		{name: "south", side: 5, z: 1},
+		{name: "west", side: solidtable.West, x: -1},
+		{name: "east", side: solidtable.East, x: 1},
+		{name: "north", side: solidtable.North, z: -1},
+		{name: "south", side: solidtable.South, z: 1},
 	}
 wireLoop:
 	for pos, block := range view.targetBlocks() {
@@ -69,7 +70,7 @@ wireLoop:
 			}
 			states = states.Set(direction.name, value)
 		}
-		updated := ir.IRBlock(block.NameWithNameSpace() + " " + string(states)).Tidy()
+		updated := withStates(block, states)
 		if updated != block {
 			changes[pos] = updated
 		}

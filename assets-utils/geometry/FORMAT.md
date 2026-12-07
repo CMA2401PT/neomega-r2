@@ -123,8 +123,8 @@ Shape 的 ModelID 就是其记录序号，不另外存编号。每条记录开�
 
 查询到带此映射的形状后，如果上方也有满高度映射且满高度形状的 CullGroup 相同，就切换当前格为满高度形状。映射不携带流体名称或 Java 属性。
 
-## Go 接口与 Java 演示数据
+## Go 接口与建表产物
 
-`tables.Encode(w io.Writer)` 写出上述格式；`geometry.DecodeTables[B](r io.Reader)` 读取它。两者都返回 I/O 错误，文件或 embed 由调用者打开。viewer 的 `mesher.NewMesher(layout, tables)` 持有只读表并提供 `MeshBlock(id)` 与 `MeshLayer(blocks, options)`，其中 `layout := cube.New(N)` 固定构建尺寸，blocks 为按 `(x*N+z)*N+y` 排列的 N³ 个 ID。
+`tables.Encode(w io.Writer)` 写出上述格式；`geometry.DecodeTables[B](r io.Reader)` 读取它（并校验魔数、版本、元素宽度及表内引用边界）。两者都返回 I/O 或格式错误，文件或 embed 由调用者打开。
 
 建表器从应用指定的 Java 状态生成 uint32 方块哈希。几何和满高度索引保存在 NVGT 文件，版本、渲染策略与跳过的状态保存在旁文件 `static-block-renderers.json`。

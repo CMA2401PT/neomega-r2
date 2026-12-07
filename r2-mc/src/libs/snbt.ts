@@ -64,6 +64,7 @@ function decimalForm(word: string): "integer" | "float" | undefined {
     if (i === digits) return;
   }
   if (i === word.length) return point || exponent ? "float" : "integer";
+  return undefined;
 }
 
 const integerLimits = { b: 128, s: 32768, i: 2147483648 } as const;
@@ -121,9 +122,15 @@ function scalar(word: string, offset: number, array?: ArrayKind): string | numbe
   throw new SyntaxError(`SNBT 第 ${offset + 1} 字符处的整数超出 ${type.toUpperCase()} 范围`);
 }
 
-/** 从一个完整的 SNBT 值读取方块数据。字节、整型、长整型数组保留各自的 JS 类型。 */
+const MAX_SNBT_DEPTH = 512;
+
+/**
+ * [Contract] 1) 畸形输入或超深嵌套（>512 层）一律抛出 SyntaxError，供 world.ts 按条目故障隔离;
+ * 2) 复合标签必须用 Object.create(null) 防止原型链污染。
+ */
 export function parseSNBT(text: string): Tag {
   let at = 0;
+  let depth = 0;
   function skipSpace(): void {
     while (at < text.length && " \t\n\r\v\f".includes(text[at])) at++;
   }
@@ -169,49 +176,54 @@ export function parseSNBT(text: string): Tag {
   }
   function readValue(): Tag {
     skipSpace();
-    switch (text[at]) {
-      case "{": {
-        at++;
-        const result: Compound = Object.create(null);
-        entries("}", () => {
-          const key = text[at] === '"' || text[at] === "'" ? quoted() : bare();
-          expect(":");
-          result[key] = readValue();
-        });
-        return result;
-      }
-      case "[": {
-        at++;
-        skipSpace();
-        const kind = text[at]?.toUpperCase();
-        if ((kind === "B" || kind === "I" || kind === "L") && text[at + 1] === ";") {
-          at += 2;
-          if (kind === "L") {
-            const values: bigint[] = [];
+    if (++depth > MAX_SNBT_DEPTH) throw new SyntaxError("SNBT 嵌套层级过深");
+    try {
+      switch (text[at]) {
+        case "{": {
+          at++;
+          const result: Compound = Object.create(null);
+          entries("}", () => {
+            const key = text[at] === '"' || text[at] === "'" ? quoted() : bare();
+            expect(":");
+            result[key] = readValue();
+          });
+          return result;
+        }
+        case "[": {
+          at++;
+          skipSpace();
+          const kind = text[at]?.toUpperCase();
+          if ((kind === "B" || kind === "I" || kind === "L") && text[at + 1] === ";") {
+            at += 2;
+            if (kind === "L") {
+              const values: bigint[] = [];
+              entries("]", () => {
+                const start = at;
+                values.push(scalar(bare(), start, kind));
+              });
+              return BigInt64Array.from(values);
+            }
+            const values: number[] = [];
             entries("]", () => {
               const start = at;
               values.push(scalar(bare(), start, kind));
             });
-            return BigInt64Array.from(values);
+            return kind === "B" ? Int8Array.from(values) : Int32Array.from(values);
           }
-          const values: number[] = [];
-          entries("]", () => {
-            const start = at;
-            values.push(scalar(bare(), start, kind));
-          });
-          return kind === "B" ? Int8Array.from(values) : Int32Array.from(values);
+          const list: Tag[] = [];
+          entries("]", () => list.push(readValue()));
+          return list;
         }
-        const list: Tag[] = [];
-        entries("]", () => list.push(readValue()));
-        return list;
+        case '"':
+        case "'":
+          return quoted();
+        default: {
+          const start = at;
+          return scalar(bare(), start);
+        }
       }
-      case '"':
-      case "'":
-        return quoted();
-      default: {
-        const start = at;
-        return scalar(bare(), start);
-      }
+    } finally {
+      depth--;
     }
   }
 

@@ -1,10 +1,9 @@
-import type { ViewerWorld } from "../player/world.ts";
-import type { Camera, RenderOptions, Renderer, Tier, WorldSession } from "neomega-r2-core";
-import type { CaptureSession } from "neomega-r2-core";
-import { createCompositor } from "../../compositor/compositor.ts";
+import type { ViewerWorld } from "./viewer-world.ts";
+import type { Camera, CaptureSession, RenderOptions, Tier, WorldSession } from "neomega-r2-core";
+import { createCompositor } from "../../compositor.ts";
 import { createViewerLayers } from "./scene-layers.ts";
 import { frontendConfig } from "../settings/config.ts";
-import { bindConfigFile } from "../settings/config-file.ts";
+import { bindConfigFile, downloadBlob } from "../settings/config-file.ts";
 import { bindAppearance, lighting } from "../settings/appearance.ts";
 import { drawAxes } from "./axes.ts";
 import { FlightControls } from "../navigation/controls.ts";
@@ -18,10 +17,13 @@ import { bindMovePad } from "../navigation/movepad.ts";
 import { bindPresets } from "../settings/presets.ts";
 import { mountRenderDebug } from "./render-debug.ts";
 import { createStartup } from "../layout/startup.ts";
+import { TIER_NAMES, updateRenderInfoPopover } from "./render-info.ts";
+import { createTierCompiler } from "./tier-compiler.ts";
 import type { ViewOptions } from "./types.ts";
 
-export type { ViewSettings } from "../settings/settings.ts";
-export type { ViewOptions, ViewStats } from "./types.ts";
+export { TIER_NAMES };
+
+const DEBUG_DEPTH = 3;
 
 interface FrameOptions {
   continuous?: boolean;
@@ -37,7 +39,6 @@ interface PhotoJob {
   finishing: boolean;
 }
 
-export const TIER_NAMES = { voxel: "体素渲染器", basic: "基础渲染器", shading: "光影渲染器", accumulation: "累积渲染器" };
 const DEFAULT_EXPORT_PIXELS = 24e6;
 
 export function createView({ renderer, camera, settings, configProfile, setTextureSize, startup: externalStartup, scene, onSettings, onStats, report = () => { } }: ViewOptions) {
@@ -87,8 +88,16 @@ export function createView({ renderer, camera, settings, configProfile, setTextu
     hud.syncInputs();
     refreshSettings();
   }
-  const importConfig = bindConfigFile(registry, settings, camera, applySettings, setTextureSize);
-  const releasePresets = bindPresets(registry, settings, appearance, camera, applySettings, hud.error, importConfig);
+  const importConfig = bindConfigFile({ registry, settings, camera, changed: applySettings, setTextureSize });
+  const releasePresets = bindPresets({
+    registry,
+    settings,
+    appearance,
+    camera,
+    changed: applySettings,
+    notify: hud.error,
+    importConfig,
+  });
   const rate = new FrameRate();
   let currentView: ReturnType<FullscreenMap["frame"]> | null = null;
   let shownTier = settings.tier, last: number | undefined, statusAt = 0;
@@ -200,45 +209,27 @@ export function createView({ renderer, camera, settings, configProfile, setTextu
   }
   void renderer.failure.then(stopRendering);
   /** 正在编译的档与开始时间。 */
-  const compiling = new Map<Tier | "photo", { promise: Promise<void>; since: number }>();
   let firstStillFrameReady = false;
   let showingDepth = false;
-
-  function compileTier(tier: Tier, purpose?: "photo") {
-    const key = purpose ?? tier;
-    if (renderer.ready(tier, purpose)) return Promise.resolve();
-    const existing = compiling.get(key);
-    if (existing) return existing.promise;
-    const since = performance.now(),
-      seconds = () => +((performance.now() - since) / 1000).toFixed(1);
-    report("compile-start", { tier });
-    const promise = renderer
-      .compile(tier, purpose)
-      .then(() => report("compile-ready", { tier, seconds: seconds() }))
-      .catch((error) => {
-        report("compile-failed", { tier, seconds: seconds(), message: String(error.stack || error) });
-        if (tier === "accumulation") {
-          photoWaiting = false;
-          setPhotoButton();
-        }
-        hud.error(`${TIER_NAMES[tier]}准备失败：${error.message || error}`);
-        throw error;
-      })
-      .finally(() => {
-        compiling.delete(key);
-        drawn = "";
-        showTaskStatus(performance.now());
-      });
-    promise.catch(() => { });
-    compiling.set(key, { promise, since });
-    showTaskStatus(since);
-    return promise;
-  }
+  const compiler = createTierCompiler({
+    renderer,
+    report,
+    onError: hud.error,
+    onAccumulationFailed() {
+      photoWaiting = false;
+      setPhotoButton();
+    },
+    onStateChange(now) {
+      drawn = "";
+      showTaskStatus(now);
+    },
+  });
+  const compileTier = (tier: Tier, purpose?: "photo") => compiler.compile(tier, purpose);
 
   function showTaskStatus(now: number) {
     if (stopped) return;
-    const preview = compiling.get(settings.tier),
-      accumulation = (photoWaiting && compiling.get("photo")) || compiling.get("accumulation"),
+    const preview = compiler.get(settings.tier),
+      accumulation = (photoWaiting && compiler.get("photo")) || compiler.get("accumulation"),
       elapsed = (job: { since: number }) => `已用 ${Math.floor((now - job.since) / 1000)} 秒`;
     let text = photo
       ? photo.kind === "export"
@@ -259,7 +250,7 @@ export function createView({ renderer, camera, settings, configProfile, setTextu
     if (taskStatus.textContent !== text) taskStatus.textContent = text;
     taskStatus.hidden = !text;
     for (const button of document.querySelectorAll<HTMLButtonElement>(".tier"))
-      button.setAttribute("aria-busy", String(compiling.has(button.dataset.tier as Tier)));
+      button.setAttribute("aria-busy", String(compiler.has(button.dataset.tier as Tier)));
   }
 
   function setPhotoButton() {
@@ -278,12 +269,13 @@ export function createView({ renderer, camera, settings, configProfile, setTextu
   }
 
   element<HTMLButtonElement>("photo").onclick = () => {
-    if (photo) return finishPhoto(true);
+    if (photo) { void finishPhoto(true); return; }
     if (photoWaiting) {
       photoWaiting = false;
-      return setPhotoButton();
+      setPhotoButton();
+      return;
     }
-    if (renderer.ready("accumulation", "photo")) return startPhoto("photo");
+    if (renderer.ready("accumulation", "photo")) { startPhoto("photo"); return; }
     photoWaiting = true;
     setPhotoButton();
     compileTier("accumulation", "photo").then(() => {
@@ -291,7 +283,7 @@ export function createView({ renderer, camera, settings, configProfile, setTextu
     }, () => { });
   };
   element<HTMLButtonElement>("export").onclick = () => {
-    if (photo) return cancelPhoto();
+    if (photo) { cancelPhoto(); return; }
     startPhoto("export");
   };
   window.addEventListener("keydown", (event) => {
@@ -336,9 +328,12 @@ export function createView({ renderer, camera, settings, configProfile, setTextu
     showTaskStatus(performance.now());
   }
 
-  function cancelPhoto() {
+  function cancelPhoto(): void {
     photoWaiting = false;
-    if (photo) return finishPhoto(false);
+    if (photo) {
+      void finishPhoto(false);
+      return;
+    }
     setPhotoButton();
   }
 
@@ -354,11 +349,7 @@ export function createView({ renderer, camera, settings, configProfile, setTextu
           superResolution,
           saveSuperResolution2x: superResolution !== "off" && !!settings.saveSuperResolution2x,
         });
-        const link = document.createElement("a");
-        link.href = URL.createObjectURL(blob);
-        link.download = job.name;
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        downloadBlob(job.name, blob, 1000);
       }
     } catch (error) {
       hud.error("保存 PNG 失败：" + error);
@@ -371,6 +362,7 @@ export function createView({ renderer, camera, settings, configProfile, setTextu
     }
   }
 
+  // [Contract] 1) 每帧必须先 map.refresh(session) 再向 #map-overlay 叠加概览标记; 2) 退出按 layers → compositor 顺序销毁（早于宿主 renderer.dispose）。
   function frame(now: number, world: ViewerWorld | WorldSession | null, options?: FrameOptions) {
     inspector.setWorld(world && "session" in world ? world : null);
     const session = world && "session" in world ? world.session : world;
@@ -436,7 +428,7 @@ export function createView({ renderer, camera, settings, configProfile, setTextu
     const light = lighting(appearance, settings.time),
       objects = view.objects;
     const drawOptions = { ...debugPanel.drawOptions(), ...overrides };
-    showingDepth = drawOptions.debug === 3;
+    showingDepth = drawOptions.debug === DEBUG_DEPTH;
     const superResolution = showingDepth ? "off" : (settings.superResolution ?? "off");
     const activeLayers = view.overview ? [] : layers.active();
     const overlayDepth = activeLayers.some(layer => layer.needsSceneDepth);
@@ -531,27 +523,20 @@ export function createView({ renderer, camera, settings, configProfile, setTextu
           median = times[Math.floor(times.length / 2)];
         if (stats.failed > 0) startup.finish();
         hud.loading(stats, world.connection);
-        if (renderInfo.matches(":popover-open")) {
-          const [x, y, z] = session.gpu.size;
-          element("render-info-tier").textContent = TIER_NAMES[shownTier];
-          element("render-info-near").textContent = `${settings.nearRadius} 区块`;
-          element("render-info-far").textContent = `${settings.farRadius} 区块`;
-          element("render-info-window").textContent = `${x}×${z}×${y} 方块`;
-          element("render-info-sections").textContent = String(stats.sections);
-          element("render-info-regions").textContent = `${stats.loaded} / ${stats.wanted}`;
-          element("render-info-pending").textContent = `${stats.pending} / ${stats.failed}`;
-          element("render-info-objects").textContent = String(stats.objects);
-          element("render-info-unknown").textContent = String(stats.unknownBlocks);
-          element("render-info-bytes").textContent = `${(stats.bytes / 1024 ** 2).toFixed(1)} MiB`;
-          element("render-info-pool").textContent = `${(stats.usedBytes / 1024 ** 2).toFixed(1)} MiB`;
-          element("render-info-memory").textContent = `${((renderer.textureBytes + compositor.bytes) / 1024 ** 2).toFixed(1)} MiB`;
-          element("render-info-time").textContent = median === undefined ? "—" : `${median.toFixed(2)} ms`;
-          const outWidth = superResolution !== "off" ? screenSize.width : width;
-          const outHeight = superResolution !== "off" ? screenSize.height : height;
-          element("render-info-pixels").textContent = outWidth !== width || outHeight !== height
-            ? `${width} × ${height} → ${outWidth} × ${outHeight}`
-            : `${width} × ${height}`;
-        }
+        const outWidth = superResolution !== "off" ? screenSize.width : width;
+        const outHeight = superResolution !== "off" ? screenSize.height : height;
+        updateRenderInfoPopover(renderInfo, {
+          tierName: TIER_NAMES[shownTier],
+          settings,
+          windowSize: session.gpu.size,
+          stats,
+          totalMemoryBytes: renderer.textureBytes + compositor.bytes,
+          medianFrameMS: median,
+          sampleWidth: width,
+          sampleHeight: height,
+          outputWidth: outWidth,
+          outputHeight: outHeight,
+        });
         onStats?.({ stats, shownTier, median, width, height });
       }
       statusAt = now;
@@ -629,6 +614,7 @@ export function createView({ renderer, camera, settings, configProfile, setTextu
       releasePresets();
       rate.reset();
       cancelPhoto();
+      hud.dispose();
       map.dispose();
       controls.dispose();
       events.abort();

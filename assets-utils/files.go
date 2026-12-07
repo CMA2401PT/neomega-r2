@@ -53,6 +53,7 @@ type assetFile struct {
 func (f *assetFile) Close() error               { return nil }
 func (f *assetFile) Stat() (fs.FileInfo, error) { return f.info, nil }
 
+// [Contract] 1) 仅包装 zip.Deflate 条目，非 DEFLATE 必返回 ErrAlgorithm; 2) 零重压直接拼接 gzip 头 + 原始流 + CRC32/原长尾; 3) 共享底层 data 字节不可变。
 // OpenGzip 为 HTTP 返回可直接发送的 gzip 表示和字节数。ZIP 和 gzip 共用 DEFLATE 数据；
 // 补上固定头、原文件的校验和与长度即可，传输时无需解压和重压。
 func (a *Archive) OpenGzip(name string) (io.Reader, int64, error) {

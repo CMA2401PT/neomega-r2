@@ -7,7 +7,7 @@ import (
 )
 
 func TestStairCorners(t *testing.T) {
-	f := fixtureFixer()
+	f := fixtureFixer(t)
 	for _, orientation := range []struct {
 		facing, left, right string
 		dx, dz              int
@@ -49,7 +49,7 @@ func TestStairCorners(t *testing.T) {
 }
 
 func TestStairShapeSelection(t *testing.T) {
-	f := fixtureFixer()
+	f := fixtureFixer(t)
 	for _, test := range []struct {
 		name, frontFacing, frontHalf, backFacing, backHalf, want string
 	}{

@@ -23,16 +23,27 @@ FILES = {
 }
 
 
+def _first_label(url: str, name: str) -> str:
+    hostname = urlsplit(url).hostname
+    if not hostname:
+        raise SystemExit(f"环境变量 {name} 必须是包含协议与域名的完整 URL，当前值：{url!r}")
+    return hostname.split(".")[0]
+
+
 def publish(directory: Path) -> None:
     """用本次构建的文件直接更新 r2/ 下的公开入口。"""
     access_url = (os.environ.get("T_COS_ACCESS_URL") or "https://omega-1259160345.cos.accelerate.myqcloud.com").rstrip("/")
     service_url = os.environ.get("T_COS_SERVICE_URL") or "https://ap-nanjing.myqcloud.com"
-    bucket = urlsplit(access_url).hostname.split(".")[0]
-    region = urlsplit(service_url).hostname.split(".")[0]
+    secret_id = os.environ.get("T_COS_SECRET_ID")
+    secret_key = os.environ.get("T_COS_SECRET_KEY")
+    if not secret_id or not secret_key:
+        raise SystemExit("缺少 COS 密钥：请先设置环境变量 T_COS_SECRET_ID 和 T_COS_SECRET_KEY")
+    bucket = _first_label(access_url, "T_COS_ACCESS_URL")
+    region = _first_label(service_url, "T_COS_SERVICE_URL")
     client = CosS3Client(CosConfig(
         Region=region,
-        SecretId=os.environ["T_COS_SECRET_ID"],
-        SecretKey=os.environ["T_COS_SECRET_KEY"],
+        SecretId=secret_id,
+        SecretKey=secret_key,
         Scheme="https",
     ))
     # 全套文件都能读取后再更新公开地址，避免误选目录时发布半套产物。

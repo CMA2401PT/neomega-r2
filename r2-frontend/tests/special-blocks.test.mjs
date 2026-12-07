@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MinecraftMemoryWorld, minecraftMemorySource } from "neomega-r2-mc";
-import { minecraftRenderSource } from "../../r2-mc/dist/world.js";
-import { recordNearSNBT } from "../src/ui/player/world.ts";
+import { MinecraftMemoryWorld, minecraftMemorySource, minecraftRenderSource } from "neomega-r2-mc";
+import { recordNearSNBT } from "../src/ui/viewport/viewer-world.ts";
 
 test("部分区域进出近景、同格文字变化以及未知实体的查看彼此独立", async () => {
   const errors = [];

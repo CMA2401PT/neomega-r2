@@ -70,11 +70,26 @@ function decode(value: unknown, registry: ReturnType<typeof frontendConfig>): Pr
   return capture(data.name.trim(), result.settings, result.settings.appearance, { yaw, pitch, ortho: ortho ?? undefined });
 }
 
+export interface PresetBindOptions {
+  registry: ReturnType<typeof frontendConfig>;
+  settings: ViewSettings;
+  appearance: Appearance;
+  camera: Camera;
+  changed(): void;
+  notify(message: string): void;
+  importConfig(value: unknown): Promise<string>;
+}
+
 /** 在设置中管理本机参数组，文件选择与画面拖放共用同一条导入路径。 */
-export function bindPresets(
-  registry: ReturnType<typeof frontendConfig>, settings: ViewSettings, appearance: Appearance, camera: Camera,
-  changed: () => void, notify: (message: string) => void, importConfig: (value: unknown) => Promise<void>,
-) {
+export function bindPresets({
+  registry,
+  settings,
+  appearance,
+  camera,
+  changed,
+  notify,
+  importConfig,
+}: PresetBindOptions) {
   const list = element<HTMLSelectElement>("preset-list"), dialog = element<HTMLDialogElement>("preset-dialog");
   const name = element<HTMLInputElement>("preset-name"), fileInput = element<HTMLInputElement>("preset-file");
   const load = element<HTMLButtonElement>("preset-load"), remove = element<HTMLButtonElement>("preset-delete");
@@ -88,7 +103,9 @@ export function bindPresets(
     list.disabled = load.disabled = remove.disabled = !library.length;
   }
   function readLibrary() {
-    library = JSON.parse(localStorage.getItem(libraryKey) ?? "[]") as Preset[];
+    const parsed: unknown = JSON.parse(localStorage.getItem(libraryKey) ?? "[]");
+    if (!Array.isArray(parsed)) throw Error("本机参数组列表已损坏");
+    library = parsed as Preset[];
   }
   function defaultName() {
     let number = 1;
@@ -162,8 +179,8 @@ export function bindPresets(
     try {
       const data = JSON.parse(await file.text());
       if (dropped && data?.format === configFormat) {
-        await importConfig(data);
-        notify(element("config-status").textContent);
+        const message = await importConfig(data);
+        notify(message);
       } else apply(decode(data, registry));
     } catch (error) { notify("导入失败：" + error); }
   }

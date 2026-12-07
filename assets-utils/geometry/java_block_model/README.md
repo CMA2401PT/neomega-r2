@@ -37,10 +37,10 @@
 
 ## 读取并检查一个方块的模型
 
-下面的程序可以保存到 `neomega-r2/assets-utils/examples/inspect-model/main.go`。从模块根目录运行：
+`assets-utils` 自带示例 [examples/inspect-resources/main.go](../../examples/inspect-resources/main.go) 可检查资源目录。下面展示用 `java_block_model` 最小化加载并解析单个方块的 Go 片段：
 
 ```sh
-go run ./examples/inspect-model -dir build/java-assets/final
+GOWORK=off go run ./examples/inspect-resources -dir generated/26.3/java-assets
 ```
 
 ```go

@@ -110,6 +110,16 @@ type quadRecord [28]float32
 // 布局：八面体编码的单位法线（两个 snorm16）、平面常数 d 的位模式、记录编号、双面标志。
 type quadReference [4]uint32
 
+const (
+	quadFlagDoubleSided uint32 = 1 << 0
+	quadFlagUnlit       uint32 = 1 << 1
+
+	quadModeOpaque = 0
+	quadModeCutout = 1
+	quadModeBlend  = 2
+)
+
+// [Contract] 1) quadReference(4×u32) 与 quadRecord(28×f32) 布局须与 build.ts 及 ray.glsl 同步 (见 MATERIAL_FORMAT.md); 2) bit0=DoubleSided, bit1=Unlit; 3) 平面常数用解码后的八面体法线计算。
 // encodeQuad 把四边形平移到目标格子的局部坐标。
 // 平行四边形上的点 p = P0 + u·E1 + v·E2，用对偶向量 U、V 可以直接由 p 算出 u、v，
 // 因此着色器不需要按格裁切：只接受落在当前格射线区间内的交点即可。
@@ -135,17 +145,17 @@ func encodeQuad(q geometry.Quad, cell [3]int) (quadReference, quadRecord) {
 	}
 	flags := uint32(0)
 	if q.Surface.DoubleSided {
-		flags |= 1
+		flags |= quadFlagDoubleSided
 	}
 	if q.Surface.Unlit {
-		flags |= 2
+		flags |= quadFlagUnlit
 	}
-	mode := 0
+	mode := quadModeOpaque
 	switch q.Surface.Mode {
 	case material.Cutout:
-		mode = 1
+		mode = quadModeCutout
 	case material.Blend:
-		mode = 2
+		mode = quadModeBlend
 	}
 	uv0, uv1, uv3 := q.UV[0], q.UV[1], q.UV[3]
 	reference := quadReference{
@@ -153,7 +163,7 @@ func encodeQuad(q geometry.Quad, cell [3]int) (quadReference, quadRecord) {
 		// 平面常数用解码后的法线计算，保证 GPU 上的平面仍穿过 P0。
 		math.Float32bits(float32(dot3(decoded, p0))),
 		0,
-		flags & 1,
+		flags & quadFlagDoubleSided,
 	}
 	record := quadRecord{
 		float32(u[0]), float32(u[1]), float32(u[2]), float32(-dot3(u, p0)),

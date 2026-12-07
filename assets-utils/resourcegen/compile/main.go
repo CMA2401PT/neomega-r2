@@ -30,7 +30,26 @@ func write(path string, encode func(io.Writer) error) error {
 	return errors.Join(encode(f), f.Close())
 }
 
+func validateTopics(topics []string) error {
+	// 主题依赖链须显式满足，避免单独调用 compile 时静默跳过下游主题。
+	requires := map[string]string{
+		"solid-faces":       "block-geometry",
+		"top-colors":        "block-geometry",
+		"cube-materials":    "top-colors",
+		"browser-materials": "cube-materials",
+	}
+	for _, topic := range topics {
+		if parent, ok := requires[topic]; ok && !slices.Contains(topics, parent) {
+			return fmt.Errorf("主题 %s 依赖前置主题 %s", topic, parent)
+		}
+	}
+	return nil
+}
+
 func compile(version, root string, topics []string) error {
+	if err := validateTopics(topics); err != nil {
+		return err
+	}
 	assets := filepath.Join(root, "java-assets")
 	bundle, err := model.Load(assets)
 	if err != nil {

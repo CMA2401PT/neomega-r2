@@ -1,3 +1,4 @@
+// [Contract] 实例句柄位布局 (0x80000000 | gen<<12 | slot)、槽步长 12 vec4 与 2048 图集须与 objects/store.ts 同步。
 // 实例只改变局部求交；命中排序、透明裁切和光照仍由公共射线管线负责。
 uniform bool uObjectsEnabled;
 layout(binding=16) uniform texture2D uObjectData;

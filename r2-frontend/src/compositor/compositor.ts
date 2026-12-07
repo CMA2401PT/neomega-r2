@@ -1,9 +1,9 @@
 /// <reference types="@webgpu/types" />
-import type { FrameOutput } from "neomega-r2-core";
-import { createDenoisePass, type AccumulationFilter, type SuperResolution } from "./denoise.ts";
+import type { Camera, FrameOutput } from "neomega-r2-core";
+import { createDenoisePass, type AccumulationFilter } from "./denoise.ts";
 import type { LayerCamera, SceneLayer } from "./scene-layer.ts";
 import { readTexture, rgbaToPNG } from "./readback.ts";
-import { createWebSR } from "./websr.ts";
+import { createWebSR, type SuperResolution } from "./websr.ts";
 
 export interface PresentOptions {
   denoise?: AccumulationFilter;
@@ -18,6 +18,75 @@ export interface ExportPNGOptions {
   saveSuperResolution2x?: boolean;
 }
 
+interface PresentSnapshot {
+  revision: number;
+  width: number;
+  height: number;
+  denoise: AccumulationFilter;
+  model: SuperResolution;
+  targetWidth: number;
+  targetHeight: number;
+  color: GPUTexture;
+  depth: GPUTexture | null;
+  hasLayers: boolean;
+  camX: number;
+  camY: number;
+  camZ: number;
+  yaw: number;
+  pitch: number;
+  ortho: number | undefined;
+  fov: number | undefined;
+  aspect: number;
+  cssWidth: number;
+  cssHeight: number;
+  items: readonly SceneLayer[];
+  layerRevisions: number[];
+}
+
+function sameSnapshot(
+  prev: PresentSnapshot | null,
+  frame: FrameOutput,
+  denoise: AccumulationFilter,
+  model: SuperResolution,
+  targetSize: { width: number; height: number },
+  layers: (LayerCamera & { readonly items: readonly SceneLayer[] }) | undefined,
+): boolean {
+  if (!prev) return false;
+  if (
+    prev.revision !== frame.revision ||
+    prev.width !== frame.width ||
+    prev.height !== frame.height ||
+    prev.denoise !== denoise ||
+    prev.model !== model ||
+    prev.targetWidth !== targetSize.width ||
+    prev.targetHeight !== targetSize.height ||
+    prev.color !== frame.color ||
+    prev.depth !== frame.depth ||
+    prev.hasLayers !== !!layers
+  )
+    return false;
+  if (!layers) return true;
+  const cam: Camera = layers.camera;
+  if (
+    prev.camX !== cam.position[0] ||
+    prev.camY !== cam.position[1] ||
+    prev.camZ !== cam.position[2] ||
+    prev.yaw !== cam.yaw ||
+    prev.pitch !== cam.pitch ||
+    prev.ortho !== cam.ortho ||
+    prev.fov !== cam.fov ||
+    prev.aspect !== layers.aspect ||
+    prev.cssWidth !== layers.cssWidth ||
+    prev.cssHeight !== layers.cssHeight ||
+    prev.items.length !== layers.items.length
+  )
+    return false;
+  for (let i = 0; i < layers.items.length; i++) {
+    if (prev.items[i] !== layers.items[i] || prev.layerRevisions[i] !== layers.items[i].revision) return false;
+  }
+  return true;
+}
+
 const blitShader = `
 struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
 @vertex fn vert(@builtin(vertex_index) i: u32) -> V {
@@ -30,11 +99,16 @@ struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
   return textureSampleLevel(img, smp, v.uv, 0.0);
 }`;
 
-/** 创建单画布后处理与深度混合合成器：串联降噪、WebSR 超分、深度测试叠加层与 PNG 导出。 */
+/**
+ * [Contract] 1) frame.color/depth 归 r2-core 所有，绑定组按纹理 WeakMap 缓存;
+ * 2) readFrame() 与 present() 共用 denoisePass/sr 状态（须串行调用）;
+ * 3) 退出前必须在 renderer.dispose() 之前调用 dispose()。
+ */
 export function createCompositor(device: GPUDevice, canvas: HTMLCanvasElement) {
   const format: GPUTextureFormat = "rgba8unorm";
-  const ctx = canvas.getContext("webgpu");
-  if (!ctx) throw Error("无法创建 WebGPU 画布");
+  const maybeCtx = canvas.getContext("webgpu");
+  if (!maybeCtx) throw Error("无法创建 WebGPU 画布");
+  const ctx: GPUCanvasContext = maybeCtx;
   ctx.configure({
     device,
     format,
@@ -57,10 +131,7 @@ export function createCompositor(device: GPUDevice, canvas: HTMLCanvasElement) {
   let sr: ReturnType<typeof createWebSR> | undefined;
   let upscaledSource: GPUTexture | undefined;
   let upscaledKey = "";
-  let lastPresented = "";
-  let lastLayers: readonly SceneLayer[] = [];
-  let lastColor: GPUTexture | undefined;
-  let lastDepth: GPUTexture | null = null;
+  let lastSnapshot: PresentSnapshot | null = null;
 
   function processFrame(
     enc: GPUCommandEncoder,
@@ -84,7 +155,7 @@ export function createCompositor(device: GPUDevice, canvas: HTMLCanvasElement) {
       upscaledKey = "";
     }
     const key = `${frame.revision}:${denoise}`;
-    const result = sr.image(enc, filtered, upscaledSource !== frame.color || upscaledKey !== key, targetSize);
+    const result = sr.upscale(enc, filtered, upscaledSource !== frame.color || upscaledKey !== key, targetSize);
     upscaledSource = frame.color;
     upscaledKey = key;
     return result;
@@ -128,27 +199,37 @@ export function createCompositor(device: GPUDevice, canvas: HTMLCanvasElement) {
       const denoise = options.denoise ?? "off";
       const model = options.superResolution ?? "off";
       const layers = options.layers?.items.length ? options.layers : undefined;
-      const targetSize = options.displaySize && (model !== "off" || layers)
-        ? options.displaySize
-        : { width: frame.width, height: frame.height };
+      const targetSize =
+        options.displaySize && (model !== "off" || layers)
+          ? options.displaySize
+          : { width: frame.width, height: frame.height };
 
-      const key = JSON.stringify([
-        frame.revision,
-        frame.width,
-        frame.height,
+      if (sameSnapshot(lastSnapshot, frame, denoise, model, targetSize, layers)) return false;
+      const items = layers ? [...layers.items] : [];
+      lastSnapshot = {
+        revision: frame.revision,
+        width: frame.width,
+        height: frame.height,
         denoise,
         model,
-        targetSize.width,
-        targetSize.height,
-        layers && [layers.camera, layers.aspect, layers.cssWidth, layers.cssHeight, layers.items.map(layer => layer.revision)],
-      ]);
-      const items = layers?.items ?? [];
-      if (key === lastPresented && frame.color === lastColor && frame.depth === lastDepth &&
-          items.length === lastLayers.length && items.every((layer, i) => layer === lastLayers[i])) return false;
-      lastPresented = key;
-      lastLayers = [...items];
-      lastColor = frame.color;
-      lastDepth = frame.depth;
+        targetWidth: targetSize.width,
+        targetHeight: targetSize.height,
+        color: frame.color,
+        depth: frame.depth,
+        hasLayers: !!layers,
+        camX: layers?.camera.position[0] ?? 0,
+        camY: layers?.camera.position[1] ?? 0,
+        camZ: layers?.camera.position[2] ?? 0,
+        yaw: layers?.camera.yaw ?? 0,
+        pitch: layers?.camera.pitch ?? 0,
+        ortho: layers?.camera.ortho,
+        fov: layers?.camera.fov,
+        aspect: layers?.aspect ?? 0,
+        cssWidth: layers?.cssWidth ?? 0,
+        cssHeight: layers?.cssHeight ?? 0,
+        items,
+        layerRevisions: items.map((l) => l.revision),
+      };
 
       if (canvas.width !== targetSize.width || canvas.height !== targetSize.height) {
         canvas.width = targetSize.width;
@@ -157,18 +238,20 @@ export function createCompositor(device: GPUDevice, canvas: HTMLCanvasElement) {
 
       const enc = device.createCommandEncoder();
       const image = processFrame(enc, frame, denoise, model, targetSize);
-      const backbuffer = ctx!.getCurrentTexture();
+      const backbuffer = ctx.getCurrentTexture();
 
       if (!layers && image.width === targetSize.width && image.height === targetSize.height) {
         enc.copyTextureToTexture({ texture: image }, { texture: backbuffer }, [targetSize.width, targetSize.height]);
       } else {
         const pass = enc.beginRenderPass({
-          colorAttachments: [{
-            view: backbuffer.createView(),
-            loadOp: "clear",
-            clearValue: [0, 0, 0, 1],
-            storeOp: "store",
-          }],
+          colorAttachments: [
+            {
+              view: backbuffer.createView(),
+              loadOp: "clear",
+              clearValue: [0, 0, 0, 1],
+              storeOp: "store",
+            },
+          ],
         });
         pass.setPipeline(blitPipeline);
         pass.setBindGroup(0, blitBind(image));
@@ -179,9 +262,15 @@ export function createCompositor(device: GPUDevice, canvas: HTMLCanvasElement) {
             sceneDepth = frame.depth.createView();
             depthViews.set(frame.depth, sceneDepth);
           }
-          const view = { camera: layers.camera, aspect: layers.aspect, cssWidth: layers.cssWidth,
-            cssHeight: layers.cssHeight, outputWidth: targetSize.width, outputHeight: targetSize.height,
-            sceneDepth: sceneDepth ?? null };
+          const view = {
+            camera: layers.camera,
+            aspect: layers.aspect,
+            cssWidth: layers.cssWidth,
+            cssHeight: layers.cssHeight,
+            outputWidth: targetSize.width,
+            outputHeight: targetSize.height,
+            sceneDepth: sceneDepth ?? null,
+          };
           for (const layer of items) layer.draw(pass, view);
         }
         pass.end();
@@ -196,16 +285,13 @@ export function createCompositor(device: GPUDevice, canvas: HTMLCanvasElement) {
       return rgbaToPNG(rgba, width, height);
     },
     dispose() {
-      lastPresented = "";
-      lastLayers = [];
-      lastColor = undefined;
-      lastDepth = null;
+      lastSnapshot = null;
       upscaledSource = undefined;
       upscaledKey = "";
       sr?.dispose();
       sr = undefined;
       denoisePass.dispose();
-      ctx!.unconfigure();
+      ctx.unconfigure();
     },
   };
 }

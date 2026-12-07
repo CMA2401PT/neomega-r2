@@ -43,7 +43,7 @@ type summary struct {
 
 func run(args []string, output io.Writer) error {
 	flags := flag.NewFlagSet("parse", flag.ContinueOnError)
-	dir := flags.String("dir", "build/java-assets/final", "final output directory")
+	dir := flags.String("dir", "generated/26.3/java-assets", "final output directory")
 	blockName := flags.String("block", "", "optional block ID, e.g. minecraft:chest")
 	modelName := flags.String("model", "", "optional model ID, e.g. minecraft:block/stone")
 	textureName := flags.String("texture", "", "optional texture ID, e.g. minecraft:block/stone")

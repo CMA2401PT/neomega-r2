@@ -1,6 +1,7 @@
 import type { MinecraftAssets } from "../../contracts.ts";
 import type { MeshRecipe } from "neomega-r2-core";
 import { isCompound, type Compound } from "../../libs/snbt.ts";
+import { createAssetCache, fetchAsset } from "../../libs/asset-cache.ts";
 import { surface } from "../surface.ts";
 import { tiles } from "./assets.ts";
 
@@ -102,19 +103,22 @@ export function bannerLayers(nbt: Compound, dye: string): Layer[] | undefined {
   return layers.length > 1 ? layers : undefined;
 }
 
-const atlases = new WeakMap<MinecraftAssets, Promise<ImageData>>();
-async function readAtlas(url: string): Promise<ImageData> {
-  const image = await createImageBitmap(await (await fetch(url)).blob());
-  const ctx = new OffscreenCanvas(image.width, image.height).getContext("2d")!;
+const loadBannerAtlas = createAssetCache<ImageData>(async (assets) => {
+  const response = await fetchAsset(assets.banner, "旗帜图案图集");
+  const image = await createImageBitmap(await response.blob());
+  const ctx = new OffscreenCanvas(image.width, image.height).getContext("2d");
+  if (!ctx) {
+    image.close();
+    throw Error("无法创建 2D 离屏画布上下文");
+  }
   ctx.drawImage(image, 0, 0);
   image.close();
   return ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height);
-}
+});
 
 /** 给原版图案的布料明暗染色，然后按透明度从下向上绘制。 */
 async function bannerPixels(layers: Layer[], assets: MinecraftAssets): Promise<Uint8Array> {
-  if (!atlases.has(assets)) atlases.set(assets, readAtlas(assets.banner));
-  const { width, data: atlasPixels } = await atlases.get(assets)!;
+  const { width, data: atlasPixels } = await loadBannerAtlas(assets);
   const pixels = new Uint8Array(64 * 64 * 4);
   for (const [tile, color] of layers) {
     const tint = [color >> 16, (color >> 8) & 255, color & 255];

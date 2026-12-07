@@ -13,12 +13,9 @@ func (f *Fixer) campfireSignal(view snapshot) map[position]ir.IRBlock {
 	changes := make(map[position]ir.IRBlock)
 	for pos, block := range view.targetBlocks() {
 		below, exists := view.get(pos.x, pos.y-1, pos.z)
-		signal := "false"
-		if exists && below.NameWithNameSpace() == "minecraft:hay_block" {
-			signal = "true"
-		}
+		signal := boolString(exists && below.NameWithNameSpace() == "minecraft:hay_block")
 		states := block.States().Set("signal_fire", signal)
-		updated := ir.IRBlock(block.NameWithNameSpace() + " " + string(states)).Tidy()
+		updated := withStates(block, states)
 		if updated != block {
 			changes[pos] = updated
 		}

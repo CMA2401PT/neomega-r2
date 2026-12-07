@@ -1,4 +1,5 @@
-import { decodeRegion, prepareRegion } from "./prepare.ts";
+import { computeFragmentReach, decodeRegion } from "./codec.ts";
+import { prepareRegion } from "./prepare.ts";
 import type {
   Catalog,
   ObjectReference,
@@ -47,12 +48,7 @@ scope.onmessage = async ({ data }) => {
       states = data.states;
       catalogPromise = Promise.resolve(data.catalog).then((catalog) => ({
         ...catalog,
-        fragmentReach: Math.max(
-          0,
-          ...catalog.models.flatMap((m) =>
-            (m.fragments || []).flatMap((p) => p.offset.map(Math.abs)),
-          ),
-        ),
+        fragmentReach: computeFragmentReach(catalog.models),
       }));
       await catalogPromise;
       scope.postMessage({ type: "initialized" });

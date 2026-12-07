@@ -1,4 +1,4 @@
-import type { AccumulationFilter, SuperResolution } from "../../compositor/denoise.ts";
+import type { AccumulationFilter, SuperResolution } from "../../compositor.ts";
 import type { PreviewTier } from "neomega-r2-core";
 import type { Appearance } from "./appearance.ts";
 

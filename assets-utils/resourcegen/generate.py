@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -11,6 +12,7 @@ import tempfile
 
 ASSETS = Path(__file__).resolve().parents[1]
 BLOCKS = ASSETS.parents[1] / "neomega-blocks"
+GO_ENV = {**os.environ, "GOWORK": "off"}
 DEPENDENCIES = {
     "java-blocks": (),
     "java-assets": (),
@@ -63,7 +65,7 @@ def prepare_client(*, java: str, work: Path, jar: Path | None, templates: Path |
         args += ["-templates", templates]
     subprocess.run(
         ["go", "run", "./resourcegen/java-assets/cmd", "build", *args, "-work", work / "extract", "-out", client],
-        cwd=ASSETS, check=True,
+        cwd=ASSETS, env=GO_ENV, check=True,
     )
     version = json.loads((client / "build-info.json").read_text())["version"]
     if java != version:
@@ -121,7 +123,7 @@ def generate(
             (work / "recipe").mkdir()
         if compiled:
             subprocess.run(["go", "run", "./resourcegen/compile", "-java", java,
-                            "-work", work, *sorted(compiled)], cwd=ASSETS, check=True)
+                            "-work", work, *sorted(compiled)], cwd=ASSETS, env=GO_ENV, check=True)
         if "browser-materials" in required:
             pack_browser_materials(work)
         include_notices(topics=topics, work=work)
@@ -142,6 +144,9 @@ if __name__ == "__main__":
     parser.add_argument("--topic", choices=DEPENDENCIES, action="append", help="可重复，默认生成全部主题")
     parser.add_argument("--jar", type=Path, help="使用已有的同版本客户端 JAR")
     parser.add_argument("--templates", type=Path, help="特殊方块模板目录，默认使用随生成器分发的社区输入")
+    parser.add_argument("--blocks", type=Path, help="复用已生成的同版本 java-blocks 目录")
     args = parser.parse_args()
     generate(java=args.java, topics=set(args.topic or DEPENDENCIES), out=args.out.resolve(),
-             jar=args.jar.resolve() if args.jar else None, templates=args.templates.resolve() if args.templates else None)
+             jar=args.jar.resolve() if args.jar else None,
+             templates=args.templates.resolve() if args.templates else None,
+             blocks=args.blocks.resolve() if args.blocks else None)

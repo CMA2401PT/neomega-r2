@@ -3,6 +3,7 @@ import type { Camera, WorldSession } from "neomega-r2-core";
 import type { FullscreenMap } from "./map.ts";
 import { maxTerrainCacheMiB } from "../settings/config.ts";
 import { element } from "../layout/dom.ts";
+import { downloadBlob } from "../settings/config-file.ts";
 
 type ExportOptions = Parameters<typeof exportPanorama>[1];
 type MapOptions = Pick<ExportOptions, "farRadius" | "nearRadius" | "nearPosition" | "tier" | "lighting" | "supersample" | "samples" | "readFrame" | "outputScale">;
@@ -131,11 +132,7 @@ export function bindPanorama(map: FullscreenMap, snapshot: () => Snapshot | null
         },
       });
       controller.signal.throwIfAborted();
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(png);
-      link.download = `${options.name}-全景.png`;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      downloadBlob(`${options.name}-全景.png`, png, 1000);
       dialog.close();
     } catch (e) {
       if (!controller.signal.aborted) status.textContent = e instanceof Error ? e.message : String(e);

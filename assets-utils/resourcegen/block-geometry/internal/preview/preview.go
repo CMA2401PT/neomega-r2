@@ -27,6 +27,22 @@ func (PreviewPolicy) Opacity(state ir.IRBlock) float32 {
 	return 1
 }
 
+func intProperty(state ir.IRBlock, key string, fallback int) int {
+	raw, ok := state.States().Get(key)
+	if !ok {
+		return fallback
+	}
+	text, ok := raw.(string)
+	if !ok {
+		return fallback
+	}
+	value, err := strconv.Atoi(text)
+	if err != nil {
+		return fallback
+	}
+	return value
+}
+
 // These fixed colors make isolated previews readable. A caller may provide a
 // different java_block_model.Policy for another biome or a particular static scene.
 func (PreviewPolicy) Tint(state ir.IRBlock, index int) [3]float32 {
@@ -36,7 +52,7 @@ func (PreviewPolicy) Tint(state ir.IRBlock, index int) [3]float32 {
 	name := state.ShortName()
 	switch {
 	case name == "redstone_wire":
-		power, _ := strconv.Atoi(state.States().GetDefault("power", "0").(string))
+		power := intProperty(state, "power", 0)
 		p := float64(power) / 15
 		r := uint32((0.3 + 0.6*p) * 255)
 		g := uint32(max(0, p*p*0.7-0.5) * 255)
@@ -71,7 +87,7 @@ func FluidPreview(state ir.IRBlock, family string) *jmodel.Resolved {
 	if family == "lava" {
 		fluid = "lava"
 	}
-	level, _ := strconv.Atoi(state.States().GetDefault("level", "0").(string))
+	level := intProperty(state, "level", 0)
 	height := 8.0 / 9
 	if level >= 8 {
 		height = 1

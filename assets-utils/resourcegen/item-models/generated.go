@@ -24,9 +24,12 @@ func generated(resolved *model.Resolved, atlas model.Atlas, pixels image.Image) 
 		if !ok {
 			return nil, fmt.Errorf("generated texture %s missing", id)
 		}
-		frames := atlas.Textures[id].Frames
+		frames := max(1, atlas.Textures[id].Frames)
 		height := rect.Dy() / frames
 		width := rect.Dx()
+		if width <= 0 || height <= 0 {
+			continue
+		}
 		opaque := func(x, y int) bool {
 			if x < 0 || x >= width || y < 0 || y >= height {
 				return false

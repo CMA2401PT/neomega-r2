@@ -1,4 +1,4 @@
-import { createViewerWorld, type ViewerWorld } from "./world.ts";
+import { createViewerWorld, type ViewerWorld } from "../viewport/viewer-world.ts";
 import {
   createRenderer,
   type Camera,

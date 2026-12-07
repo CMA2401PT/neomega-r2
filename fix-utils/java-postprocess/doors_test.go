@@ -9,7 +9,7 @@ import (
 )
 
 func TestDoorRoundtripRepair(t *testing.T) {
-	f := fixtureFixer()
+	f := fixtureFixer(t)
 	for _, name := range []string{"oak_door", "spruce_door", "birch_door", "iron_door"} {
 		for _, facing := range []string{"north", "east", "south", "west"} {
 			for _, hinge := range []string{"left", "right"} {
@@ -43,7 +43,7 @@ func TestDoorRoundtripRepair(t *testing.T) {
 }
 
 func TestDoorAcrossSubchunkBoundary(t *testing.T) {
-	f := fixtureFixer()
+	f := fixtureFixer(t)
 	lower, upper := airChunk(t), airChunk(t)
 	positions := [2]int{cell(4, 15, 9), cell(4, 0, 9)}
 	var original [2]ir.IRBlock
@@ -67,7 +67,7 @@ func TestDoorAcrossSubchunkBoundary(t *testing.T) {
 }
 
 func TestDoorRequiresMatchingPartner(t *testing.T) {
-	f := fixtureFixer()
+	f := fixtureFixer(t)
 	for _, half := range []string{"lower", "upper"} {
 		partnerHalf, partnerY := "upper", 8
 		if half == "upper" {
@@ -97,7 +97,7 @@ func TestDoorRequiresMatchingPartner(t *testing.T) {
 }
 
 func TestDoorKeepsEachHalfPowered(t *testing.T) {
-	f := fixtureFixer()
+	f := fixtureFixer(t)
 	chunk := airChunk(t)
 	lower := cell(4, 7, 9)
 	upper := cell(4, 8, 9)

@@ -1,7 +1,9 @@
 import type { MinecraftAssets, MinecraftHit, MinecraftSource } from "./contracts.ts";
 import { entityObject, registerEntities } from "./entities/entities.ts";
+import { KEY_CUSTOM, KEY_ENTITY } from "./keys.ts";
 import {
   hashSections,
+  inNearRange,
   regionKey,
   unpack,
   WorldSession,
@@ -36,11 +38,8 @@ interface Near {
   received: boolean;
 }
 
-function inRange(section: number[], { center, radius }: ObjectWant): boolean {
-  return (
-    (section[0] - center[0]) ** 2 + (section[2] - center[2]) ** 2 <= radius ** 2 &&
-    Math.abs(section[1] - center[1]) <= Math.min(radius + 1, 12)
-  );
+function sectionInRange(section: number[], want: ObjectWant): boolean {
+  return inNearRange([section[0] * 16, section[1] * 16, section[2] * 16], want.x, want.z, want.center, want.radius);
 }
 
 /** 包装任何区域数据源。按区域合并方块外观、普通实体与宿主对象。只有包含特殊状态的子区块需要在近景展开。 */
@@ -50,24 +49,22 @@ export function minecraftRenderSource(source: MinecraftSource, onError: (message
   let sink: WorldSink;
   // 只在接收宿主快照时限定名字空间，避免和实体 ID 或方块坐标同名。
   function customObjects(objects: ObjectDescriptor[]): ObjectDescriptor[] {
-    return objects.map(object => ({ ...object, key: "custom/" + object.key }));
+    return objects.map((object) => ({ ...object, key: KEY_CUSTOM + object.key }));
   }
   function publish(x: number, z: number, complete = true) {
     const key = regionKey(x, z),
       slice = near.get(key),
       blocks = sections.get(key);
     if (!slice || (complete && !slice.received) || !blocks) return;
+    const { want } = slice;
     const objects = slice.custom.filter((object) =>
-      inRange(
-        object.position.map((v) => Math.floor(v / 16)),
-        slice.want,
-      ),
+      inNearRange(object.position, want.x, want.z, want.center, want.radius),
     );
     for (const object of slice.entities)
-      if (inRange(object.position.map(v => Math.floor(v / 16)), slice.want)) objects.push(object);
+      if (inNearRange(object.position, want.x, want.z, want.center, want.radius)) objects.push(object);
     for (const section of blocks) {
       const origin = section.compressed.position;
-      if (!inRange(origin, slice.want)) {
+      if (!sectionInRange(origin, want)) {
         section.candidates = undefined;
         continue;
       }
@@ -107,6 +104,7 @@ export function minecraftRenderSource(source: MinecraftSource, onError: (message
     open(next: WorldSink) {
       sink = next;
       source.open({
+        // [Contract] sink.region 会把 data ArrayBuffer 转移给 Worker；特殊方块子区块必须在转移前 .slice() 复制。
         region(x, z, data) {
           const key = regionKey(x, z);
           if (!sections.has(key)) return;
@@ -187,16 +185,26 @@ export type MinecraftWorldOptions = Omit<SessionOptions, "registry"> & {
   registry?: ObjectRegistry;
 };
 
-/** 用宿主提供的资源和数据创建世界。宿主自行驱动核心会话，按需拾取方块或实体。 */
+/**
+ * [Contract] 1) 对象键按 block/、entity/、custom/ 分域隔离，pick 仅把 entity/ 还原为 entityId;
+ * 2) 宿主自定义 registry 不得覆写内置特殊方块或实体 kind。
+ */
 export function createMinecraftWorld(renderer: Renderer, source: MinecraftSource, options: MinecraftWorldOptions) {
   const registry = new ObjectRegistry();
   registerBlocks(registry, options.assets);
   registerEntities(registry, options.assets);
   for (const [kind, factory] of options.registry?.factories ?? []) {
+    if (registry.factories.has(kind)) {
+      throw Error(`宿主对象类型 ${kind} 与 r2-mc 内置外观冲突`);
+    }
     // 工厂收到宿主提交的原始 key，内部的名字空间只用于场景归属与拾取。
-    registry.register(kind, descriptor => factory(descriptor.key.startsWith("custom/")
-      ? { ...descriptor, key: descriptor.key.slice("custom/".length) }
-      : descriptor));
+    registry.register(kind, (descriptor) =>
+      factory(
+        descriptor.key.startsWith(KEY_CUSTOM)
+          ? { ...descriptor, key: descriptor.key.slice(KEY_CUSTOM.length) }
+          : descriptor,
+      ),
+    );
   }
   const session = new WorldSession(renderer, minecraftRenderSource(source, options.onError), { ...options, registry });
   return {
@@ -206,8 +214,8 @@ export function createMinecraftWorld(renderer: Renderer, source: MinecraftSource
       const hit = await renderer.pick(camera, { objects: true, ...pixel });
       if (!hit) return null;
       const { position, normal, objectKey } = hit;
-      return objectKey?.startsWith("entity/")
-        ? { position, normal, entityId: objectKey.slice("entity/".length) }
+      return objectKey?.startsWith(KEY_ENTITY)
+        ? { position, normal, entityId: objectKey.slice(KEY_ENTITY.length) }
         : { position, normal };
     },
   };

@@ -5,7 +5,7 @@ import (
 )
 
 func TestNoteBlockInstrument(t *testing.T) {
-	f := fixtureFixer()
+	f := fixtureFixer(t)
 	for _, test := range []struct{ below, instrument string }{
 		{below: "gold_block", instrument: "bell"},
 		{below: "clay", instrument: "flute"},
@@ -29,8 +29,9 @@ func TestNoteBlockInstrument(t *testing.T) {
 		{below: "oak_planks", instrument: "bass"},
 		{below: "oak_log", instrument: "bass"},
 		{below: "bamboo_block", instrument: "bass"},
-		{below: "ender_chest", instrument: "bass"},
-		{below: "stone_pressure_plate", instrument: "bass"},
+		{below: "ender_chest", instrument: "basedrum"},
+		{below: "stone_pressure_plate", instrument: "basedrum"},
+		{below: "nether_brick_fence", instrument: "basedrum"},
 		{below: "iron_door", instrument: "harp"},
 		{below: "copper_trapdoor", instrument: "harp"},
 		{below: "stone", instrument: "basedrum"},

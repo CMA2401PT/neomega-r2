@@ -16,6 +16,12 @@ import (
 	"neomega-view-utils/r2assets/internal/modeldata"
 )
 
+const (
+	modelKindCube uint32 = 1
+	modelKindMesh uint32 = 2
+)
+
+// [Contract] 1) 产出 base-fast.bin(16 f32/面)、quad-references.bin(4 u32/条)、base-quad-records.bin(28 f32/条)、states.bin 与 base-catalog.json; 2) 布局须与 assets-utils/src/build.ts 及 MATERIAL_FORMAT.md 三方同步。
 // WriteRecipe 生成两种浏览器归档共用的模型和贴图配方。
 func WriteRecipe(java *blockconv.WaterloggedStates, tables *geometry.Tables[uint32], cubes map[uint32]cubematerials.Material, output string) error {
 	states := map[string]uint32{}
@@ -54,14 +60,17 @@ func WriteRecipe(java *blockconv.WaterloggedStates, tables *geometry.Tables[uint
 				}
 				cubeQuads = append(cubeQuads, tables.Shapes[sourceID].Quads...)
 			}
-			encodedFaces := recipes.cube(m, cubeQuads)
+			encodedFaces, err := recipes.cube(m, cubeQuads)
+			if err != nil {
+				return err
+			}
 			key := cubeKey{Faces: encodedFaces, Group: m.Group}
 			id, ok := fastIDs[key]
 			if !ok {
 				id = uint32(len(catalog.Models))
 				fastIDs[key] = id
 				model := modeldata.Model{
-					Kind:   1,
+					Kind:   modelKindCube,
 					Offset: uint32(len(fast) / 4),
 					Count:  6,
 					Group:  m.Group,
@@ -112,13 +121,13 @@ func WriteRecipe(java *blockconv.WaterloggedStates, tables *geometry.Tables[uint
 		}
 		id := uint32(len(catalog.Models))
 		shapeIDs[key] = id
-		catalog.Models = append(catalog.Models, modeldata.Model{Kind: 2})
+		catalog.Models = append(catalog.Models, modeldata.Model{Kind: modelKindMesh})
 		// 原表面登记到它伸进的每个格子，顶点平移到该格子的局部坐标；着色器只接受落在本格射线区间内的交点。
 		for z := minimum[2]; z <= maximum[2]; z++ {
 			for y := minimum[1]; y <= maximum[1]; y++ {
 				for x := minimum[0]; x <= maximum[0]; x++ {
 					offset := [3]int{x, y, z}
-					piece := modeldata.Model{Kind: 2, Offset: uint32(len(references))}
+					piece := modeldata.Model{Kind: modelKindMesh, Offset: uint32(len(references))}
 					for _, q := range quads {
 						if !overlapsCell(q, offset) {
 							continue

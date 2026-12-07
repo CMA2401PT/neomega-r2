@@ -568,6 +568,7 @@ uint partsBase;
 int cachedBrick;
 uvec2 cellMask;
 uint brickTag;
+// [Contract] 1) 必须保持单出口 return（多出口 + out 参数会触发 D3D 校验错误）; 2) #if !R2_COMPUTE 省去计算着色器寄存器压力; 3) 须与 region-directory.ts/prepare.ts 7 字目录布局同步。
 // 找出包含 cell 的最大均匀节点；返回节点内容，level 为节点边长的 log2。
 // 有方块的格子返回 cellLevel=true，并给出片段列表地址。
 // 保留统一返回：多个提前返回与 out 参数的组合会触发 D3D 编译校验错误及重试。
@@ -687,6 +688,7 @@ float alphaAt(uint fastOffset,int side,float t){
  vec2 uv=across(fract(eye+ray*t),side/2);
  return sampleTile(uSurfaces,vec3(f0.xy+f0.zw*uv.x+f1.xy*uv.y,f1.z),0.0).a;
 }
+// [Contract] 必须保持全 WGSL 单调用点（由 webgpu-compile.test.mjs 守门，防驱动内联膨胀）。
 vec3 sunVisibility(vec3 origin,vec3 direction){
  eye=origin;ray=direction;invRay=vec3(1)/ray;
  cachedSection=ivec3(-1);cachedBrick=-1;
@@ -753,6 +755,7 @@ vec3 sunVisibility(vec3 origin,vec3 direction){
  return light;
 }
 #endif
+// [Contract] 必须保持全 WGSL 单调用点（由 webgpu-compile.test.mjs 守门，防驱动内联膨胀）；距离相对原像平面以保拾取/雾一致。
 // 沿当前射线走完窗口；高空起点先靠近入口，避免大距离浮点误差使格子边界漏面。
 // limit 让主射线停在解析水面；submerged 让窗口内外的路程都按海水吸收。
 // 主射线保留靠近前的距离，拾取、雾与透视纹理足迹仍相对原来的像平面。
@@ -908,6 +911,7 @@ float airSampleDistance(float localY,float dy,vec2 interval,float opacity){
  return interval.x+2.0*optical/(density+sqrt(max(0.0,density*density-2.0*dy*optical/AIR_TOP)));
 }
 #endif
+// [Contract] 保持 RNG 消费顺序与单 march() 调用点稳定，确保累积采样收敛与编译体积不退化。
 vec3 tracePath(vec3 view,vec3 origin){
  float distance=seaLimit(origin,view);
  PathRay job=PathRay(origin,view,vec3(1),distance>0.0?distance:1e30,uOcean&&origin.y<uOceanHeight,PRIMARY);

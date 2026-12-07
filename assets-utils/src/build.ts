@@ -22,6 +22,10 @@ interface Manifest {
 }
 const surfaces = ["surface-layers.bin", "surface-normals.bin", "surface-specular.bin"];
 const atlases = ["atlas-color.bin", "atlas-normals.bin", "atlas-specular.bin"];
+const CUTOUT_ALPHA_THRESHOLD = 26;
+const MODEL_KIND_CUBE = 1;
+const MODEL_KIND_CUTOUT_CUBE = 3;
+const QUAD_MODE_BLEND = 2;
 const powerOfTwo = (n: number) => 2 ** Math.ceil(Math.log2(n));
 const emitting = new Set([
   "sea_lantern",
@@ -45,8 +49,9 @@ function buildAtlas(
   let area = 0,
     maxWidth = 1;
   for (const name of names) {
-    const tile = tiles.get(name)!,
-      color = tile[0];
+    const tile = tiles.get(name);
+    if (!tile) throw Error("缺少四边形贴图：" + name);
+    const color = tile[0];
     const edge = Math.min(limit, Math.max(...tile.map((img) => Math.max(img.width, img.height))));
     const scale = edge / Math.max(color.width, color.height);
     const w = Math.max(1, Math.round(color.width * scale)),
@@ -76,17 +81,22 @@ function buildAtlas(
     holes = new Set<string>();
   for (const [name, { x, y, w, h }] of rects) {
     regions.set(name, [x / width, y / height, w / width, h / height]);
-    tiles.get(name)!.forEach((img, c) => {
+    const tile = tiles.get(name);
+    if (!tile) throw Error("缺少四边形贴图：" + name);
+    tile.forEach((img, c) => {
       const pixels = resize(img, w, h, c === 0);
       copyRect(pixels, images[c], 0, 0, x, y, w, h);
-      if (c === 0 && pixels.data.some((v, i) => i % 4 === 3 && v < 26)) holes.add(name);
+      if (c === 0 && pixels.data.some((v, i) => i % 4 === 3 && v < CUTOUT_ALPHA_THRESHOLD)) holes.add(name);
     });
   }
   images.forEach((img, c) => files.set(atlases[c], img.data.buffer));
   return { width, height, regions, holes };
 }
 
-/** 将指定版本的合成信息与用户材质叠加，返回可直接交给世界会话的贴图及派生表。 */
+/**
+ * [Contract] 1) 二进制偏移与标志位以 assets-utils/MATERIAL_FORMAT.md 为 SSOT，须与 browser-materials 及 r2-core 同步;
+ * 2) 每次从同版本基表独立拷贝构建，避免跨材质包串味; 3) 镂空阈值固定 alpha < 26。
+ */
 export function buildTextures(recipe: PackFiles, pack: PackFiles, limit = 128): TextureSet {
   if (![16, 32, 64, 128, 256, 512].includes(limit)) throw Error("贴图尺寸上限应为 16 至 512 的二次幂");
   const { textures, layers, quads } = json<Manifest>(recipe["textures.json"]);
@@ -120,13 +130,13 @@ export function buildTextures(recipe: PackFiles, pack: PackFiles, limit = 128): 
   side = Math.min(limit, powerOfTwo(side));
   const layerTiles = new Map<string, Tile>();
   for (const name of surfaceNames) {
+    const tile = tiles.get(name);
+    if (!tile) throw Error("缺少立方体层贴图：" + name);
     layerTiles.set(
       name,
-      tiles
-        .get(name)!
-        .map((img, c) =>
-          img.width > side || img.height > side ? resize(img, side, side, c === 0) : img,
-        ) as Tile,
+      tile.map((img, c) =>
+        img.width > side || img.height > side ? resize(img, side, side, c === 0) : img,
+      ) as Tile,
     );
   }
   const files = new Map<string, ArrayBuffer>();
@@ -153,15 +163,16 @@ export function buildTextures(recipe: PackFiles, pack: PackFiles, limit = 128): 
   const records = new Float32Array(Uint8Array.from(recipe["base-quad-records.bin"]).buffer);
   const headers = new Uint32Array(catalog.models.length * 4);
   catalog.models.forEach((model, i) => {
-    if (model.kind === 1 || model.kind === 3) {
-      model.kind = 1;
+    if (model.kind === MODEL_KIND_CUBE || model.kind === MODEL_KIND_CUTOUT_CUBE) {
+      model.kind = MODEL_KIND_CUBE;
       for (let face = 0; face < 6; face++) {
         const p = model.offset * 4 + face * 16,
           layer = fast[p + 6];
         if (layer < 0) continue;
-        const color = colors[layer],
-          mode = fast[p + 7] & 1;
-        if (!mode && color.alpha[0] < 1) model.kind = 3;
+        const color = colors[layer];
+        if (!color) throw Error(`fast.bin 引用了越界的贴图层 ${layer}`);
+        const mode = fast[p + 7] & 1;
+        if (!mode && color.alpha[0] < 1) model.kind = MODEL_KIND_CUTOUT_CUBE;
         for (let c = 0; c < 3; c++) fast[p + 12 + c] = srgb(color.rgb[mode][c] * fast[p + 8 + c]) / 255;
         fast[p + 15] = Math.fround(color.alpha[mode]) * fast[p + 11];
       }
@@ -169,8 +180,10 @@ export function buildTextures(recipe: PackFiles, pack: PackFiles, limit = 128): 
     headers.set([model.kind, model.offset, model.count, model.group], i * 4);
   });
   quads.forEach((name, i) => {
-    records.set(atlas.regions.get(name)!, i * 28 + 16);
-    if (records[i * 28 + 14] !== 2) records[i * 28 + 14] = Number(atlas.holes.has(name));
+    const region = atlas.regions.get(name);
+    if (!region) throw Error("缺少图集矩形：" + name);
+    records.set(region, i * 28 + 16);
+    if (records[i * 28 + 14] !== QUAD_MODE_BLEND) records[i * 28 + 14] = Number(atlas.holes.has(name));
   });
   catalog.statistics.surfaceLayers = layers.length;
   files.set("headers.bin", headers.buffer);

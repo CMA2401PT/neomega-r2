@@ -19,7 +19,7 @@ func bake(resolved *model.Resolved, atlas model.Atlas, pixels image.Image, tints
 	if resolved.Builtin != "" && resolved.Builtin != "minecraft:builtin/generated" {
 		return geometry.Mesh{}, fmt.Errorf("%w: builtin %s", errUnsupportedModel, resolved.Builtin)
 	}
-	bound := atlasMaterials{atlas: atlas, pixels: pixels, tints: tints}
+	bound := &atlasMaterials{atlas: atlas, pixels: pixels, tints: tints, modes: make(map[model.ResourceID]material.Mode)}
 	definition := *resolved
 	if resolved.Builtin == "minecraft:builtin/generated" {
 		elements, err := generated(resolved, atlas, pixels)
@@ -56,10 +56,17 @@ func bake(resolved *model.Resolved, atlas model.Atlas, pixels image.Image, tints
 	}
 	normal := func(v geometry.Vec3) geometry.Vec3 {
 		for axis := range v {
-			v[axis] /= scale[axis]
+			if scale[axis] == 0 {
+				v[axis] = 0
+			} else {
+				v[axis] /= scale[axis]
+			}
 		}
 		v = rotate(v)
 		length := math.Sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2])
+		if length == 0 {
+			return geometry.Vec3{}
+		}
 		for axis := range v {
 			v[axis] /= length
 		}
@@ -87,32 +94,38 @@ type atlasMaterials struct {
 	atlas  model.Atlas
 	pixels image.Image
 	tints  []uint32
+	modes  map[model.ResourceID]material.Mode
 }
 
-func (m atlasMaterials) Surface(id model.ResourceID, forceBlend, unlit bool) (material.Surface, error) {
+func (m *atlasMaterials) Surface(id model.ResourceID, forceBlend, unlit bool) (material.Surface, error) {
 	// 物品直接使用纹理 alpha，不借用任何虚构方块状态或方块 tint 策略。
 	entry, ok := m.atlas.Textures[id]
 	if !ok {
 		return material.Surface{}, fmt.Errorf("atlas texture %s missing", id)
 	}
-	rect, _ := m.atlas.PixelRect(id)
-	mode := material.Opaque
-	for y := rect.Min.Y; y < rect.Max.Y; y++ {
-		for x := rect.Min.X; x < rect.Max.X; x++ {
-			_, _, _, a := m.pixels.At(x, y).RGBA()
-			if a > 0 && a < 65535 {
-				mode = material.Blend
-			} else if a == 0 && mode == material.Opaque {
-				mode = material.Cutout
+	mode, cached := m.modes[id]
+	if !cached {
+		rect, _ := m.atlas.PixelRect(id)
+		mode = material.Opaque
+		for y := rect.Min.Y; y < rect.Max.Y && mode != material.Blend; y++ {
+			for x := rect.Min.X; x < rect.Max.X; x++ {
+				_, _, _, a := m.pixels.At(x, y).RGBA()
+				if a > 0 && a < 65535 {
+					mode = material.Blend
+					break
+				} else if a == 0 && mode == material.Opaque {
+					mode = material.Cutout
+				}
 			}
 		}
+		m.modes[id] = mode
 	}
 	if forceBlend {
 		mode = material.Blend
 	}
 	return material.Surface{Texture: string(id), Region: [4]float32{float32(entry.U), float32(entry.V), float32(entry.SU), float32(entry.SV)}, Mode: mode, Opacity: 1, Unlit: unlit, Frames: entry.Frames, FrameTime: entry.FrameTime}, nil
 }
-func (m atlasMaterials) Tint(index int) [3]float32 {
+func (m *atlasMaterials) Tint(index int) [3]float32 {
 	// 缺少 tint 源的面保持原色；有常量 tint 时按客户端 RGB 逐面着色。
 	if index >= 0 && index < len(m.tints) {
 		return model.Linear(m.tints[index])

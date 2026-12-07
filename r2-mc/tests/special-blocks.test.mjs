@@ -3,6 +3,7 @@ import test from "node:test";
 import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
 import { isCompound, parseSNBT } from "../src/libs/snbt.ts";
+import { createAssetCache } from "../src/libs/asset-cache.ts";
 import { signSides } from "../src/special-blocks/sign/text.ts";
 
 // 和浏览器构建共用素材加载方式，在无 WebGPU 的环境验证数据源到绘制描述的边界。
@@ -71,4 +72,19 @@ test("隐形展示框只生成内容的几何，物品旋转保留厚度和材�
     assert.equal(vertex.position[2], z);
   }
   assert.equal(frameRenderer.appearance({ ...frame, Item: { id: "unknown:model" } }), undefined);
+});
+
+test("超深嵌套 SNBT 抛出 SyntaxError 且资源缓存失败后可重试", async () => {
+  const deep = "[".repeat(600) + "]".repeat(600);
+  assert.throws(() => parseSNBT(deep), SyntaxError);
+  let attempts = 0;
+  const load = createAssetCache(async () => {
+    attempts++;
+    if (attempts === 1) throw Error("transient network error");
+    return "ok";
+  });
+  const assets = { book: "", pot: "", banner: "", glyphs: "", frame: "", items: "", shapes: "" };
+  await assert.rejects(() => load(assets), /transient/);
+  assert.equal(await load(assets), "ok");
+  assert.equal(attempts, 2);
 });
